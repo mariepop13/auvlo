@@ -23,7 +23,7 @@
     <string name="controls_wait">Connecting to Joyride Controls…</string>
     <string name="controls_timeout">Joyride Controls didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to Joyride.</string>
-    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nNot affiliated with OpenAI</string>
+    <string name="home_credit">An experiment by <a href="https://x.com/fundotinc">fun.inc</a>\nFork by mariepop13\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
