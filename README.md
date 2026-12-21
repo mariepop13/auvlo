@@ -27,6 +27,8 @@ To add a home screen widget, open the **•••** menu and choose [**Add Widge
 
 During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
 
+The Joyride screen shows the connection and microphone states separately. To see the same states in the Android notification drawer, choose **••• → Enable session notifications** before starting a session and allow notifications. This is optional; the app still works if notifications are off. Tap the notification to open Joyride, or use its **Stop Joyride** button to end sharing.
+
 Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
 
 ## Develop
