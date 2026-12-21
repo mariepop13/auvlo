@@ -6,6 +6,7 @@ import android.content.*
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Rect
+import android.graphics.drawable.Icon
 import android.os.*
 import android.util.Log
 import android.view.WindowManager
@@ -22,6 +23,8 @@ class SkydiveForeground : android.app.Service() {
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
         val active get() = current.value
+        private const val SESSION_NOTIFICATION = 1
+        internal const val SESSION_NOTIFICATION_CHANNEL = "session"
     }
     private val main = Handler(Looper.getMainLooper())
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
@@ -36,6 +39,8 @@ class SkydiveForeground : android.app.Service() {
     private var gesture: SkydiveGesture? = null
     private var peer: SkydivePeer? = null
     private var microphone: SessionMicrophone? = null
+    private var sessionReady = false
+    private var lastIndicators: String? = null
     internal val muted get() = microphone?.muted
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
@@ -59,27 +64,28 @@ class SkydiveForeground : android.app.Service() {
         val task = intent?.getStringExtra("task")
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
+        sessionReady = false
         ax = access
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
-        manager.createNotificationChannel(NotificationChannel("session", getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"), PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, "session").setSmallIcon(R.drawable.notification_cursor)
-            .setContentTitle(getString(R.string.session_active)).setContentText("Tap to stop sharing and control")
-            .setContentIntent(stop).setOngoing(true).build()
-        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
-        startForeground(1, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        manager.createNotificationChannel(NotificationChannel(SESSION_NOTIFICATION_CHANNEL, getString(R.string.app_name), NotificationManager.IMPORTANCE_LOW))
         microphone = if (task.isEmpty()) SessionMicrophone(
             record = { enabled, applied -> peer?.setRecording(enabled, applied) },
-            status = { if (active === this) MainActivity.update(getString(it)) }
+            status = {},
+            indicatorsChanged = ::publishIndicators
         ) else null
+        val audio = if (task.isEmpty()) ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
+        val indicators = indicatorText()
+        startForeground(SESSION_NOTIFICATION, sessionNotification(indicators),
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or audio)
+        lastIndicators = indicators
         current.value = this
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
-            MainActivity.update(getString(R.string.connecting))
+            MainActivity.update(indicators)
             StartWidget.refresh(this)
             check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
             peer = SkydivePeer(this, task, projection, captureSize()).also { it.start() }
@@ -94,13 +100,54 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
-        if (voice) microphone?.connect() else MainActivity.update(getString(R.string.working))
+        sessionReady = true
+        if (voice) microphone?.connect()
+        publishIndicators()
         observe()
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
 
     internal fun setMicrophoneMuted(value: Boolean) {
         if (active === this) microphone?.mute(value)
+    }
+
+    private fun indicatorText(): String {
+        val connection = if (sessionReady) R.string.connection_ready else R.string.connection_starting
+        val mic = when (microphone?.indicator) {
+            null -> R.string.mic_not_used
+            SessionMicrophone.Indicator.OFF -> R.string.mic_off
+            SessionMicrophone.Indicator.STARTING -> R.string.mic_starting
+            SessionMicrophone.Indicator.ACTIVE -> R.string.mic_on
+            SessionMicrophone.Indicator.MUTING -> R.string.mic_muting
+            SessionMicrophone.Indicator.MUTED -> R.string.microphone_muted
+        }
+        return getString(R.string.live_session_status, getString(connection), getString(mic))
+    }
+
+    private fun sessionNotification(status: String): Notification {
+        val stop = PendingIntent.getService(this, 0, Intent(this, javaClass).setAction("stop"),
+            PendingIntent.FLAG_IMMUTABLE)
+        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), PendingIntent.FLAG_IMMUTABLE)
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(this, android.R.drawable.ic_menu_close_clear_cancel),
+            getString(R.string.stop_session), stop).build()
+        return Notification.Builder(this, SESSION_NOTIFICATION_CHANNEL).setSmallIcon(R.drawable.notification_cursor)
+            .setContentTitle(getString(R.string.session_active)).setContentText(status)
+            .setStyle(Notification.BigTextStyle().bigText(status))
+            .setContentIntent(open).addAction(stopAction).setOnlyAlertOnce(true).setOngoing(true).build()
+    }
+
+    private fun publishIndicators() {
+        if (active !== this) return
+        val indicators = indicatorText()
+        if (indicators == lastIndicators) return
+        lastIndicators = indicators
+        MainActivity.update(indicators)
+        runCatching {
+            getSystemService(NotificationManager::class.java)!!.notify(
+                SESSION_NOTIFICATION, sessionNotification(indicators))
+        }.onFailure { Log.w("Joyride", "Could not refresh session notification", it) }
     }
 
     private fun captureSize() = SkydiveVideo.captureSize(screen.width(), screen.height())

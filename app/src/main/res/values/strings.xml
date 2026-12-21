@@ -49,4 +49,13 @@
     <string name="return_to_finish">Return to Joyride to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Joyride to try again.</string>
     <string name="pill_timeout">Max session length hit</string>
+    <string name="connection_starting">Connection: starting</string>
+    <string name="connection_ready">Connection: connected</string>
+    <string name="mic_off">Microphone off</string>
+    <string name="mic_not_used">Microphone not used</string>
+    <string name="mic_starting">Microphone starting…</string>
+    <string name="mic_on">Microphone on</string>
+    <string name="mic_muting">Muting microphone…</string>
+    <string name="live_session_status">%1$s · %2$s</string>
+    <string name="enable_session_notifications">Enable session notifications</string>
 </resources>

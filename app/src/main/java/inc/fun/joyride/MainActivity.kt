@@ -3,6 +3,7 @@ package inc.`fun`.joyride
 import android.Manifest
 import android.animation.ValueAnimator
 import android.app.AlertDialog
+import android.app.NotificationManager
 import android.app.StatusBarManager
 import android.content.*
 import android.content.pm.ApplicationInfo
@@ -25,6 +26,7 @@ import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
@@ -41,6 +43,8 @@ class MainActivity : ComponentActivity() {
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
         if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
     }
+    private val notificationsPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> refresh() }
     private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
     private val login by lazy { ChatLogin(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
@@ -400,6 +404,26 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun sessionNotificationsAvailable(): Boolean {
+        val manager = getSystemService(NotificationManager::class.java) ?: return false
+        return manager.areNotificationsEnabled() &&
+            manager.getNotificationChannel(SkydiveForeground.SESSION_NOTIFICATION_CHANNEL)?.importance !=
+                NotificationManager.IMPORTANCE_NONE
+    }
+
+    private fun enableSessionNotifications() {
+        val allowed = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+        val asked = setup.getBoolean("session_notifications_asked", false)
+        if (!allowed && (!asked || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))) {
+            setup.edit().putBoolean("session_notifications_asked", true).apply()
+            notificationsPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, packageName))
+        }
+    }
+
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
@@ -413,6 +437,12 @@ class MainActivity : ComponentActivity() {
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
+        }
+        if (!sessionNotificationsAvailable()) {
+            options.menu.add(R.string.enable_session_notifications).setOnMenuItemClickListener {
+                enableSessionNotifications()
+                true
+            }
         }
         options.menu.add(R.string.add_widget).setOnMenuItemClickListener {
             addWidget()
