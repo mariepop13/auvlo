@@ -139,7 +139,9 @@ class SkydiveForeground : android.app.Service() {
         registerReceiver(locked, IntentFilter(Intent.ACTION_SCREEN_OFF), RECEIVER_NOT_EXPORTED)
         try {
             screen = ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
-            controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"))
+            val discreet = getSharedPreferences("setup", MODE_PRIVATE)
+                .getBoolean(DiscreetCursorIdle.PREF_KEY, false)
+            controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"), discreet)
             gesture = SkydiveGesture(ax, screen, controls!!, timing.getJSONObject("input").getLong("skydiveHoldMs"))
             MainActivity.update(indicators)
             StartWidget.refresh(this)
@@ -303,7 +305,10 @@ class SkydiveForeground : android.app.Service() {
         val window = target ?: return done(false)
         if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
         // Shortcuts and typing can start an action without moving the pointer.
-        if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
+        if (method == "press_key" || method == "type_text") {
+            controls?.dismissGreeting()
+            controls?.wakeCursor()
+        }
         try {
             when (method) {
                 "skydive_label" -> {
