@@ -1,0 +1,309 @@
+package inc.`fun`.joyride.skydive
+
+import android.content.Context
+import inc.`fun`.joyride.ChatLogin
+import java.io.FileOutputStream
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.nio.file.LinkOption.NOFOLLOW_LINKS
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.text.Normalizer
+import java.util.Locale
+import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Dormant until a future UI explicitly integrates it. No session, transport or action hooks. */
+internal class MultiNoteStore(private val root: Path, private val scope: String, private val space: UUID) {
+    init { require(scope.matches(Regex("[0-9a-f]{64}"))) }
+    private val directory = root.resolve(scope)
+    private val path = directory.resolve("$space.json")
+
+    enum class Mode { ENABLED, PAUSED, DISABLED }
+    enum class Status { TODO, ACTIVE, DONE }
+    data class Version(val epoch: UUID, val revision: Long)
+    data class Note(val title: String, val text: String, val tags: List<String> = emptyList(),
+        val pinned: Boolean = false, val archived: Boolean = false)
+    data class Task(val card: TaskCard, val status: Status = Status.TODO,
+        val pinned: Boolean = false, val archived: Boolean = false)
+    data class Entry<T>(val id: UUID, val updated: Long, val value: T)
+    data class State(val mode: Mode, val version: Version, val notes: List<Entry<Note>> = emptyList(),
+        val tasks: List<Entry<Task>> = emptyList())
+    data class Recall(val task: Entry<Task>?, val notes: List<Entry<Note>>)
+    sealed interface Read {
+        data object Missing : Read
+        data object Invalid : Read
+        data class Loaded(val state: State) : Read
+    }
+
+    fun read(): Read = synchronized(lock) { readLocked() }
+
+    private fun readLocked(): Read = try {
+        if (Files.notExists(path, NOFOLLOW_LINKS)) Read.Missing
+        else {
+            require(Files.isRegularFile(path, NOFOLLOW_LINKS))
+            val bytes = Files.newInputStream(path).use { it.readNBytes(MAX_BYTES + 1) }
+            require(bytes.size <= MAX_BYTES)
+            val json = JSONObject(Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString())
+            Read.Loaded(decode(json).also { require(valid(it)) })
+        }
+    } catch (_: Exception) { Read.Invalid }
+
+    /** Only the reserved General space imports the old card. No downgrade if v2 exists. */
+    fun migrateLegacy(legacyDirectory: Path): Boolean = synchronized(lock) {
+        if (space != GENERAL) return false
+        when (readLocked()) {
+            is Read.Loaded -> return true
+            Read.Invalid -> return false
+            Read.Missing -> Unit
+        }
+        val oldPath = legacyDirectory.resolve("joyride-task-card-v1.txt")
+        if (!Files.isRegularFile(oldPath, NOFOLLOW_LINKS)) return false
+        val old = TaskCardStore(legacyDirectory, scope).state() ?: return false
+        val mode = if (old.mode == TaskCardMode.PAUSED) Mode.PAUSED else Mode.ENABLED
+        val state = State(mode, fresh(), tasks = old.card?.let {
+            listOf(Entry(UUID.randomUUID(), 0, Task(it, Status.ACTIVE)))
+        }.orEmpty())
+        // Original stays byte-intact, even after verification. Integration owns cleanup/logouts.
+        commit(state)
+    }
+
+    /** General-space integration must offer migrateLegacy first if a legacy card exists. */
+    fun enable(expected: Version? = null): Boolean = synchronized(lock) {
+        when (val old = readLocked()) {
+            Read.Missing -> expected == null && commit(State(Mode.ENABLED, fresh()))
+            Read.Invalid -> false
+            is Read.Loaded -> expected == old.state.version && (
+                old.state.mode == Mode.ENABLED || commit(old.state.copy(mode = Mode.ENABLED, version = fresh())
+                    .resetUpdated()))
+        }
+    }
+
+    fun pause(expected: Version): Boolean = edit(expected) { old, version ->
+        if (old.mode != Mode.ENABLED) null else old.copy(mode = Mode.PAUSED, version = version)
+    }
+
+    /** Persist an empty v2 marker: no legacy migration can resurrect deleted data. */
+    fun clear(expected: Version): Boolean = edit(expected) { old, _ -> State(old.mode, fresh()) }
+    fun disable(expected: Version): Boolean = edit(expected) { _, _ -> State(Mode.DISABLED, fresh()) }
+
+    fun putNote(expected: Version, value: Note, id: UUID? = null): UUID? {
+        val key = id ?: UUID.randomUUID()
+        return key.takeIf {
+            edit(expected) { old, version ->
+                if (id != null && old.notes.none { it.id == key }) null
+                else old.copy(version = version, notes = old.notes.filterNot { it.id == key } +
+                    Entry(key, version.revision, value))
+            }
+        }
+    }
+
+    fun putTask(expected: Version, value: Task, id: UUID? = null): UUID? {
+        val key = id ?: UUID.randomUUID()
+        return key.takeIf {
+            edit(expected) { old, version ->
+                if (id != null && old.tasks.none { it.id == key }) null
+                else old.copy(version = version, tasks = old.tasks.filterNot { it.id == key } +
+                    Entry(key, version.revision, value))
+            }
+        }
+    }
+
+    fun delete(expected: Version, id: UUID): Boolean = edit(expected) { old, version ->
+        if (old.notes.none { it.id == id } && old.tasks.none { it.id == id }) null
+        else old.copy(version = version, notes = old.notes.filterNot { it.id == id },
+            tasks = old.tasks.filterNot { it.id == id })
+    }
+
+    fun searchNotes(query: String, includeArchived: Boolean = false): List<Entry<Note>> =
+        (read() as? Read.Loaded)?.state?.notes.orEmpty().filter { !it.value.archived || includeArchived }
+            .filter { score(terms(query), noteText(it.value)) > 0 || terms(query).isEmpty() }
+            .sortedWith(ranking(terms(query), { it.pinned }, ::noteText))
+
+    fun searchTasks(query: String, includeArchived: Boolean = false): List<Entry<Task>> {
+        val words = terms(query)
+        return (read() as? Read.Loaded)?.state?.tasks.orEmpty()
+            .filter { includeArchived || !it.value.archived }
+            .filter { words.isEmpty() || score(words, taskText(it.value)) > 0 }
+            .sortedWith(ranking(words, { it.pinned }, ::taskText))
+    }
+
+    fun recall(query: String): Recall {
+        val state = (read() as? Read.Loaded)?.state?.takeIf { it.mode == Mode.ENABLED }
+            ?: return Recall(null, emptyList())
+        val words = terms(query)
+        val tasks = state.tasks.filter { !it.value.archived && it.value.status != Status.DONE }
+        val task = tasks.firstOrNull { it.value.status == Status.ACTIVE } ?: tasks
+            .filter { it.value.pinned || score(words, taskText(it.value)) > 0 }
+            .minWithOrNull(ranking(words, { it.pinned }, ::taskText))
+        val notes = state.notes.filter { !it.value.archived && (it.value.pinned || score(words, noteText(it.value)) > 0) }
+            .sortedWith(ranking(words, { it.pinned }, ::noteText)).take(2)
+        return Recall(task, notes)
+    }
+
+    private fun eraseSpace(): Boolean = synchronized(lock) {
+        runCatching {
+            if (Files.isDirectory(directory, NOFOLLOW_LINKS)) {
+                Files.newDirectoryStream(directory, ".memory-*.tmp").use { entries ->
+                    entries.forEach { if (Files.isRegularFile(it, NOFOLLOW_LINKS)) Files.deleteIfExists(it) }
+                }
+            }
+            Files.deleteIfExists(path)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun edit(expected: Version, change: (State, Version) -> State?): Boolean = synchronized(lock) {
+        val old = (readLocked() as? Read.Loaded)?.state ?: return false
+        if (old.version != expected || old.mode == Mode.DISABLED || old.version.revision == Long.MAX_VALUE) return false
+        val next = change(old, expected.copy(revision = expected.revision + 1)) ?: return false
+        commit(next)
+    }
+
+    private fun commit(state: State): Boolean = runCatching {
+        require(valid(state))
+        val bytes = encode(state).toString().toByteArray(Charsets.UTF_8)
+        require(bytes.size <= MAX_BYTES)
+        Files.createDirectories(directory)
+        val temp = Files.createTempFile(directory, ".memory-", ".tmp")
+        try {
+            FileOutputStream(temp.toFile()).use { out -> out.write(bytes); out.fd.sync() }
+            Files.move(temp, path, ATOMIC_MOVE, REPLACE_EXISTING)
+        } finally { Files.deleteIfExists(temp) }
+        readLocked() == Read.Loaded(state)
+    }.getOrDefault(false)
+
+    private fun valid(state: State): Boolean {
+        val ids = state.notes.map { it.id } + state.tasks.map { it.id }
+        val rev = state.version.revision
+        return rev >= 0 && ids.distinct().size == ids.size &&
+            state.notes.size <= 50 && state.tasks.size <= 30 &&
+            (state.mode != Mode.DISABLED || ids.isEmpty()) &&
+            state.tasks.count { it.value.status == Status.ACTIVE } <= 1 &&
+            state.tasks.all { it.updated in 0..rev && TaskCardStore.valid(it.value.card) &&
+                (!it.value.archived || it.value.status != Status.ACTIVE) } &&
+            state.notes.all { ( _, updated, note) ->
+                updated in 0..rev && field(note.title, 100) && field(note.text, 2048, allowNewlines = true) &&
+                    note.tags.size <= 8 && note.tags.map(::fold).distinct().size == note.tags.size &&
+                    note.tags.all { field(it, 32) }
+            }
+    }
+
+    private fun encode(s: State) = JSONObject().put("schema", 2).put("scope", scope).put("space", space.toString())
+        .put("mode", s.mode.name).put("epoch", s.version.epoch.toString()).put("revision", s.version.revision)
+        .put("notes", JSONArray(s.notes.map { (id, updated, n) ->
+            JSONObject().meta(id, updated, n.pinned, n.archived).put("title", n.title).put("text", n.text)
+                .put("tags", JSONArray(n.tags))
+        })).put("tasks", JSONArray(s.tasks.map { (id, updated, t) ->
+            JSONObject().meta(id, updated, t.pinned, t.archived).put("goal", t.card.goal)
+                .put("progress", t.card.progress).put("next", t.card.next).put("status", t.status.name)
+        }))
+
+    private fun decode(j: JSONObject): State {
+        j.only("schema", "scope", "space", "mode", "epoch", "revision", "notes", "tasks")
+        require(j.integer("schema") == 2L && j.string("scope") == scope && j.string("space") == space.toString())
+        return State(Mode.valueOf(j.string("mode")), Version(uuid(j.string("epoch")), j.integer("revision")),
+            j.getJSONArray("notes").objects(50).map { o ->
+                o.only("id", "updated", "pinned", "archived", "title", "text", "tags")
+                val tags = o.getJSONArray("tags")
+                require(tags.length() <= 8)
+                Entry(uuid(o.string("id")), o.integer("updated"), Note(o.string("title"), o.string("text"),
+                    List(tags.length()) { tags.get(it) as String }, o.bool("pinned"), o.bool("archived")))
+            },
+            j.getJSONArray("tasks").objects(30).map { o ->
+                o.only("id", "updated", "pinned", "archived", "goal", "progress", "next", "status")
+                Entry(uuid(o.string("id")), o.integer("updated"), Task(
+                    TaskCard(o.string("goal"), o.string("progress"), o.string("next")),
+                    Status.valueOf(o.string("status")), o.bool("pinned"), o.bool("archived")))
+            })
+    }
+
+    companion object {
+        val GENERAL = UUID(0, 0)
+        private const val MAX_BYTES = 128 * 1024
+        private val lock = Any()
+        private fun fresh() = Version(UUID.randomUUID(), 0)
+        private fun State.resetUpdated() = copy(notes = notes.map { it.copy(updated = 0) },
+            tasks = tasks.map { it.copy(updated = 0) })
+        private val marks = Regex("\\p{M}+")
+        private val breaks = Regex("[^\\p{L}\\p{N}]+")
+        private fun fold(value: String) =
+            Normalizer.normalize(value, Normalizer.Form.NFD).replace(marks, "").lowercase(Locale.ROOT)
+        private fun terms(query: String) = fold(query.take(256)).split(breaks).filter(String::isNotBlank).distinct().take(8)
+        private fun score(terms: List<String>, text: String): Int = fold(text).let { terms.count(it::contains) }
+        private fun noteText(note: Note) = note.title + " " + note.text + " " + note.tags.joinToString(" ")
+        private fun taskText(task: Task) = with(task.card) { "$goal $progress $next" }
+        private fun <T> ranking(words: List<String>, pinned: (T) -> Boolean, content: (T) -> String) =
+            compareByDescending<Entry<T>> { score(words, content(it.value)) }
+                .thenByDescending { pinned(it.value) }.thenByDescending { it.updated }.thenBy { it.id.toString() }
+
+        private fun field(text: String, cap: Int, allowNewlines: Boolean = false): Boolean {
+            if (text.isBlank() || text != text.trim() || text.length > cap || text.toByteArray().size > cap) return false
+            return text.codePoints().allMatch { c ->
+                (allowNewlines && c == '\n'.code) ||
+                    (!Character.isISOControl(c) && Character.getType(c) !in forbiddenTypes)
+            }
+        }
+        private val forbiddenTypes = setOf(Character.FORMAT.toInt(), Character.SURROGATE.toInt(),
+            Character.LINE_SEPARATOR.toInt(), Character.PARAGRAPH_SEPARATOR.toInt())
+
+        private fun uuid(s: String) = UUID.fromString(s).also { require(it.toString() == s) }
+        private fun JSONObject.string(k: String) = get(k) as String
+        private fun JSONObject.bool(k: String) = get(k) as Boolean
+        private fun JSONObject.integer(k: String): Long = when (val v = get(k)) {
+            is Int -> v.toLong()
+            is Long -> v
+            else -> error("Expected integer")
+        }
+        private fun JSONObject.only(vararg names: String) { require(keys().asSequence().toSet() == names.toSet()) }
+        private fun JSONArray.objects(max: Int): List<JSONObject> {
+            require(length() <= max)
+            return List(length()) { getJSONObject(it) }
+        }
+        private fun JSONObject.meta(id: UUID, updated: Long, pinned: Boolean, archived: Boolean) =
+            put("id", id.toString()).put("updated", updated).put("pinned", pinned).put("archived", archived)
+
+        /** Enable once from the local dialog; an unreadable legacy card is never silently skipped. */
+        fun enablePreview(store: MultiNoteStore, legacyDirectory: Path): Boolean = synchronized(lock) {
+            if (store.readLocked() != Read.Missing) return false
+            val legacy = legacyDirectory.resolve("joyride-task-card-v1.txt")
+            if (Files.notExists(legacy, NOFOLLOW_LINKS)) store.enable()
+            else store.migrateLegacy(legacyDirectory)
+        }
+
+        private fun rawProbe(context: Context, space: UUID): MultiNoteStore? {
+            if (!MemoryProbeResume.eligible(context)) return null
+            val scope = ChatLogin(context).taskMemoryScope() ?: return null
+            return MultiNoteStore(context.noBackupFilesDir.toPath().resolve("joyride-multi-note-v2"), scope, space)
+        }
+
+        private val pendingInProcess = mutableSetOf<String>()
+        private fun wipeMarkers(context: Context) =
+            context.getSharedPreferences("joyride-memory-library-wipes", Context.MODE_PRIVATE)
+
+        /** General is the only exposed space. Keep a scoped marker until both versions are cleaned. */
+        fun erasePreviewOnAccountChange(context: Context, eraseOtherMemory: () -> Boolean): Boolean =
+            synchronized(lock) {
+                val store = rawProbe(context, GENERAL) ?: return eraseOtherMemory()
+                val scope = store.scope
+                pendingInProcess.add(scope)
+                val marker = runCatching { wipeMarkers(context).edit().putBoolean(scope, true).commit() }
+                    .getOrDefault(false)
+                val libraryErased = store.eraseSpace()
+                val oldErased = eraseOtherMemory()
+                if (!marker || !libraryErased || !oldErased) return false
+                val removed = runCatching { wipeMarkers(context).edit().remove(scope).commit() }.getOrDefault(false)
+                if (removed) pendingInProcess.remove(scope)
+                removed
+            }
+
+        /** Same exact package/debug + account scope gate as the single-card probe. */
+        fun forProbe(context: Context, space: UUID): MultiNoteStore? = synchronized(lock) {
+            val store = rawProbe(context, space) ?: return null
+            val pending = runCatching { wipeMarkers(context).getBoolean(store.scope, false) }.getOrDefault(true)
+            store.takeUnless { pending || it.scope in pendingInProcess }
+        }
+    }
+}

@@ -440,12 +440,50 @@ private class AccessArt(context: Context) : View(context) {
     }
 }
 
-internal class HomeView(context: Context, start: () -> Unit, options: (View) -> Unit, discord: () -> Unit) :
+internal class HomeView(
+    context: Context,
+    start: () -> Unit,
+    options: (View) -> Unit,
+    discord: () -> Unit,
+    openMemory: (() -> Unit)? = null,
+    openSettings: (() -> Unit)? = null,
+) :
     FrameLayout(context) {
     private val art = context.illustration(SkyView.Scene.HOME)
     private val control = FrameLayout(context)
     private var access: SkydiveAccessView? = null
     private val footer = LinearLayout(context)
+    private val navigation = if (openMemory != null && openSettings != null) LinearLayout(context).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER
+        val surface = 0xff182029.toInt()
+        background = android.graphics.drawable.ColorDrawable(surface)
+        fun addRoute(title: Int, open: () -> Unit) {
+            val route = Button(context).apply {
+                setText(title)
+                textSize = 15f
+                isAllCaps = false
+                minHeight = context.dp(48)
+                minimumHeight = context.dp(48)
+                setPadding(context.dp(12), 0, context.dp(12), 0)
+                setTextColor(0xff62dbeb.toInt())
+                stateListAnimator = null
+                background = android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x2262dbeb),
+                    android.graphics.drawable.ColorDrawable(surface),
+                    android.graphics.drawable.ColorDrawable(Color.WHITE),
+                )
+                filterTouchesWhenObscured = true
+                setOnClickListener { open() }
+            }
+            addView(route, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }
+        addRoute(R.string.memory_nav_memory, openMemory)
+        addView(View(context).apply { setBackgroundColor(0xff2a343e.toInt()) },
+            LinearLayout.LayoutParams(context.dp(1), context.dp(24)))
+        addRoute(R.string.memory_nav_settings, openSettings)
+        visibility = GONE
+    } else null
     private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
     private val menu = ImageButton(context).apply {
         setImageResource(R.drawable.more)
@@ -499,6 +537,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             setPagePadding()
+            navigation?.let { addView(it, MATCH_PARENT, WRAP_CONTENT) }
             addView(context.label("Join our Discord", color = ink, weight = 600).apply {
                 setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.external, 0)
                 compoundDrawablePadding = context.dp(4)
@@ -540,6 +579,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
     fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
         control.visibility = GONE
         status.visibility = GONE
+        navigation?.visibility = GONE
         menu.visibility = if (signing) INVISIBLE else VISIBLE
         val panel = access ?: SkydiveAccessView(context, switch).also {
             access = it
@@ -548,7 +588,7 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         panel.show(signing, finishing, canResume, error)
     }
 
-    fun show(live: Boolean, pending: Boolean, message: String, addWidget: (() -> Unit)? = null) {
+    fun show(live: Boolean, pending: Boolean, message: String, addWidget: (() -> Unit)? = null, showNavigation: Boolean = true) {
         access?.let {
             removeView(it)
             access = null
@@ -558,8 +598,10 @@ internal class HomeView(context: Context, start: () -> Unit, options: (View) -> 
         button.text = if (live) "Stop" else "Start"
         button.contentDescription = context.getString(if (live) R.string.stop_session else R.string.start_voice)
         button.isEnabled = live || !pending
-        button.isLongClickable = !live && !pending
-        menu.visibility = if (pending) INVISIBLE else VISIBLE
+        val idleNavigation = navigation != null && showNavigation && !live && !pending
+        navigation?.visibility = if (idleNavigation) VISIBLE else GONE
+        button.isLongClickable = !idleNavigation && !live && !pending
+        menu.visibility = if (pending || idleNavigation) INVISIBLE else VISIBLE
         if (addWidget != null && !live && !pending && message.isEmpty()) {
             status.setText(R.string.add_widget)
             status.setTextColor(0xff67b3ff.toInt())
