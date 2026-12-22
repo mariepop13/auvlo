@@ -9,6 +9,7 @@ import inc.`fun`.joyride.memory.TaskMemoryPrototype.Task
 import inc.`fun`.joyride.memory.TaskMemoryPrototype.Update
 import inc.`fun`.joyride.memory.TaskMemoryPrototype.VirtualFile
 import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.nio.file.Files
 
@@ -18,8 +19,10 @@ class TaskMemoryRestartTest {
     private val context = instrumentation.targetContext
 
     private fun directory(): java.nio.file.Path {
+        val requestedToken = InstrumentationRegistry.getArguments().getString("memoryFixtureRun")
+        assumeTrue("Run this fixture explicitly with memoryFixtureRun", requestedToken != null)
+        val token = checkNotNull(requestedToken)
         check(context.packageName == "inc.fun.joyride.debug") { "Requires the Joyride debug package" }
-        val token = checkNotNull(InstrumentationRegistry.getArguments().getString("memoryFixtureRun"))
         require(Regex("[a-z0-9]{12,32}").matches(token))
         return context.noBackupFilesDir.toPath().resolve("task-memory-restart-fixtures").resolve(token)
     }
