@@ -4,14 +4,14 @@
     <string name="memory_library_settings">Memory settings</string>
     <string name="memory_library_controls">Local library</string>
     <string name="memory_library_back">Back</string>
-    <string name="memory_library_disclosure">Notes and tasks stay on this device unless you choose to send selected text to ChatGPT once. The original task card is separate.</string>
+    <string name="memory_library_disclosure">Notes and tasks are stored on this device. Text is shared with ChatGPT only when you choose context for a session or enable automatic memory. The original task card is separate.</string>
     <string name="memory_library_consent">Enable this local library for your current account? Your existing task card, if present, will be copied without changing the original.</string>
     <string name="memory_library_reenable_consent">Turn the local library back on? It starts empty. Deleted entries won’t be restored, and Joy’s original task card won’t be copied again.</string>
     <string name="memory_library_enable">Enable library</string>
     <string name="memory_library_disabled">Library off</string>
     <string name="memory_library_disabled_help">Turning it on starts a new, empty library. Joy’s task card is separate.</string>
     <string name="memory_library_not_setup">Set up your library</string>
-    <string name="memory_library_on">Notes and tasks stay on this phone unless you choose to send selected text to ChatGPT once.</string>
+    <string name="memory_library_on">Notes and tasks are stored on this phone. Session sharing is controlled below.</string>
     <string name="memory_library_paused">Paused. You can still edit notes and tasks on this phone.</string>
     <string name="memory_library_pause">Pause library</string>
     <string name="memory_library_resume">Resume library</string>
@@ -29,7 +29,7 @@
     <string name="memory_library_archive_shown">Archived shown</string>
     <string name="memory_library_reveal_archive">Show archived entries</string>
     <string name="memory_library_empty_notes">No notes yet</string>
-    <string name="memory_library_empty_notes_help">Save a detail you want to keep. Notes in this library are private to this device.</string>
+    <string name="memory_library_empty_notes_help">Save a detail you want to keep. Notes are stored here on this device.</string>
     <string name="memory_library_empty_tasks">No tasks yet</string>
     <string name="memory_library_empty_tasks_help">Keep a goal, your progress, and the next step together. Tasks here don’t start a Joy session.</string>
     <string name="memory_library_no_results">No matches</string>
@@ -39,7 +39,7 @@
     <string name="memory_library_data_management">Remove library data</string>
     <string name="memory_library_data_management_help">These choices permanently remove notes and tasks. They don’t change Joy’s original task card.</string>
     <string name="memory_library_clear">Clear library</string>
-    <string name="memory_library_clear_message">Permanently delete all notes and tasks? The library stays available, but the entries cannot be restored. Joy’s original task card stays unchanged.</string>
+    <string name="memory_library_clear_message">Permanently delete all notes and tasks? The library stays available, but automatic memory turns off and the entries cannot be restored. Joy’s original task card stays unchanged.</string>
     <string name="memory_library_disable">Disable and clear library</string>
     <string name="memory_library_disable_message">Turn off the library and permanently delete all its notes and tasks? Turning it back on will not restore them. Joy’s original task card stays unchanged.</string>
     <string name="memory_library_error">Could not read or save. Reopen the library to refresh. Check the fields and storage limit.</string>
@@ -80,9 +80,20 @@
     <string name="memory_context_start_title">Start with selected context?</string>
     <string name="memory_context_start_message">Send the text you reviewed to ChatGPT once in this voice session?</string>
     <string name="memory_context_start_selected">Start with selection</string>
-    <string name="memory_context_start_without">Start without it</string>
+    <string name="memory_context_start_without">No Joyride memory</string>
+    <string name="memory_start_unavailable">Memory is unavailable, so the session did not start. Check Memory Library and try again.</string>
+    <string name="memory_start_interrupted">Memory start interrupted. Start again from Home.</string>
     <plurals name="memory_context_queued">
         <item quantity="one">%d entry ready for one voice session from Home.</item>
         <item quantity="other">%d entries ready for one voice session from Home.</item>
     </plurals>
+    <string name="memory_automatic_title">Automatic memory</string>
+    <string name="memory_automatic_enable">Enable automatic memory</string>
+    <string name="memory_automatic_off">Off. Joy won’t save or reuse library entries automatically.</string>
+    <string name="memory_automatic_on">On. Joy can save and reuse short entries in voice sessions started from Home.</string>
+    <string name="memory_automatic_paused_on">Paused. Nothing is saved or reused automatically until you resume the library.</string>
+    <string name="memory_automatic_paused_off">Off. Resume the library to enable automatic memory.</string>
+    <string name="memory_automatic_saved_by_joy">Saved by Joy</string>
+    <string name="memory_automatic_consent">Joy can save short notes and tasks from your voice conversations on this phone without asking about each one. In future voice sessions started from Joyride Home, the app can send ChatGPT excerpts from up to two Joy-saved notes and two open Joy-saved tasks. Notes and tasks you create yourself are not sent automatically. This does not store full transcripts. A manual selection takes priority for that session. Turn off automatic memory or pause the library to stop future automatic saving and sharing. This cannot take back text already sent.</string>
+    <string name="memory_automatic_entry_saved">Memory saved on this phone.</string>
 </resources>

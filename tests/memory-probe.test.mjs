@@ -10,7 +10,7 @@ const source = ['commands','android','session','peer'].map(name =>
     read(name + '.mjs').split('\n').filter(line => !line.startsWith('import '))
       .map(line => line.replace(/^export /, '')).join('\n')).join('\n');
 
-function peer({enabled = false, callback = false, task = '', card = false, selection = false, resolveSelection} = {}) {
+function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, resolveSelection} = {}) {
     const sent = [], results = [], endings = [];
     const nonces = [];
     let ready = 0;
@@ -27,7 +27,7 @@ function peer({enabled = false, callback = false, task = '', card = false, selec
     const native = (type, value) => vm.runInContext(
         'receiveNative(' + JSON.stringify({type, value}) + ').catch(finish)', context);
     const event = value => native('event', JSON.stringify(value));
-    const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection});
+    const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic});
     const created = () => event({type:'session.created', session:{id:'fixture'}});
     const receipt = message => event({type:'input.accepted', delivery:'inference_transport',
         client_event_id:message.event_id, submission_id:message.submission_id});
@@ -162,5 +162,28 @@ test('selected context never waits for reconnect and is not replayed when reconn
     assert.deepEqual(p.sent,[]);
     assert.deepEqual(p.results,[[v2Nonce,false]]);
     assert.equal(pulls,0);
+    p.stop();
+});
+
+test('automatic memory sends only a bounded setup once, even when no notes are eligible', async () => {
+    const p=peer({selection:true, automatic:true, resolveSelection:()=> '{}', enabled:true, callback:true, card:true});
+    await p.start(); await p.created();
+    const delivery=p.native('selected-memory',v2Nonce);
+    assert.equal(p.sent.length,1);
+    assert.match(p.sent[0].text,/Automatic local memory.*JOY_MEMORY_V2/);
+    assert.doesNotMatch(p.sent[0].text,/Local reference JSON|MEMORY_CARD_V1/);
+    await p.native('selected-memory',v2Nonce);
+    await p.receipt(p.sent[0]); await delivery;
+    assert.deepEqual(p.results,[[v2Nonce,true]]);
+    p.stop();
+});
+test('automatic memory uses at most exact vetted recap and never interprets it as approval', async () => {
+    const p=peer({selection:true, automatic:true, resolveSelection:()=>v2Value});
+    await p.start(); await p.created();
+    const delivery=p.native('selected-memory',v2Nonce);
+    assert.match(p.sent[0].text,/does not grant permission to take actions/);
+    assert.ok(p.sent[0].text.endsWith(v2Value));
+    await p.receipt(p.sent[0]); await delivery;
+    assert.equal(p.sent.length,1);
     p.stop();
 });

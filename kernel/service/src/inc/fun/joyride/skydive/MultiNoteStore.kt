@@ -28,9 +28,15 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val pinned: Boolean = false, val archived: Boolean = false)
     data class Task(val card: TaskCard, val status: Status = Status.TODO,
         val pinned: Boolean = false, val archived: Boolean = false)
-    data class Entry<T>(val id: UUID, val updated: Long, val value: T)
+    data class Entry<T>(val id: UUID, val updated: Long, val value: T, val automatic: Boolean = false)
     data class State(val mode: Mode, val version: Version, val notes: List<Entry<Note>> = emptyList(),
-        val tasks: List<Entry<Task>> = emptyList())
+        val tasks: List<Entry<Task>> = emptyList(), val automaticMemory: Boolean = false)
+    sealed interface AutomaticCandidate {
+        data class Note(val title: String, val text: String) : AutomaticCandidate
+        data class Task(val card: TaskCard) : AutomaticCandidate
+    }
+    enum class AutomaticStatus { SAVED, DUPLICATE, REJECTED }
+    data class AutomaticSave(val status: AutomaticStatus, val version: Version?)
     data class Recall(val task: Entry<Task>?, val notes: List<Entry<Note>>)
     sealed interface Read {
         data object Missing : Read
@@ -101,13 +107,53 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     fun clear(expected: Version): Boolean = edit(expected) { old, _ -> State(old.mode, fresh()) }
     fun disable(expected: Version): Boolean = edit(expected) { _, _ -> State(Mode.DISABLED, fresh()) }
 
+    fun setAutomaticMemory(expected: Version, enabled: Boolean): Boolean = synchronized(lock) {
+        val state = (readLocked() as? Read.Loaded)?.state ?: return false
+        if (state.version != expected || state.mode == Mode.DISABLED || (enabled && state.mode != Mode.ENABLED)) return false
+        if (state.automaticMemory == enabled) return true
+        edit(expected) { old, version -> old.copy(version = version, automaticMemory = enabled) }
+    }
+
+    /** Append only; the live session guard must be nonblocking and use transport-first lock order. */
+    fun applyAutomaticCandidate(expectedAccount: String, expectedSpace: UUID, expected: Version,
+        candidate: AutomaticCandidate, sessionIsCurrent: () -> Boolean): AutomaticSave = synchronized(lock) {
+        if (scope != expectedAccount || space != expectedSpace || space != GENERAL) return rejected
+        val old = (readLocked() as? Read.Loaded)?.state ?: return rejected
+        if (!old.automaticMemory || old.mode != Mode.ENABLED || old.version != expected ||
+            expected.revision == Long.MAX_VALUE || !sessionIsCurrent()) return rejected
+        val version = expected.copy(revision = expected.revision + 1)
+        val updated = when (candidate) {
+            is AutomaticCandidate.Note -> {
+                if (!field(candidate.title, 100) || !field(candidate.text, 320, allowNewlines = true) ||
+                    !safeAutomaticText(320, candidate.title, candidate.text)) return rejected
+                if (old.notes.any { it.value.title == candidate.title && it.value.text == candidate.text }) {
+                    return AutomaticSave(AutomaticStatus.DUPLICATE, old.version)
+                }
+                old.copy(version = version, notes = old.notes +
+                    Entry(UUID.randomUUID(), version.revision, Note(candidate.title, candidate.text), automatic = true))
+            }
+            is AutomaticCandidate.Task -> {
+                val card = candidate.card
+                if (!TaskCardStore.valid(card) ||
+                    !safeAutomaticText(400, card.goal, card.progress, card.next)) return rejected
+                if (old.tasks.any { it.value.card == card }) return AutomaticSave(AutomaticStatus.DUPLICATE, old.version)
+                old.copy(version = version, tasks = old.tasks +
+                    Entry(UUID.randomUUID(), version.revision, Task(card), automatic = true))
+            }
+        }
+        return if (sessionIsCurrent() && commit(updated)) AutomaticSave(AutomaticStatus.SAVED, version) else rejected
+    }
+
     fun putNote(expected: Version, value: Note, id: UUID? = null): UUID? {
         val key = id ?: UUID.randomUUID()
         return key.takeIf {
             edit(expected) { old, version ->
-                if (id != null && old.notes.none { it.id == key }) null
+                val previous = old.notes.firstOrNull { it.id == key }
+                if (id != null && previous == null) null
                 else old.copy(version = version, notes = old.notes.filterNot { it.id == key } +
-                    Entry(key, version.revision, value))
+                    Entry(key, version.revision, value, automatic = previous?.let {
+                        it.automatic && it.value.title == value.title && it.value.text == value.text && it.value.tags == value.tags
+                    } == true))
             }
         }
     }
@@ -116,9 +162,12 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val key = id ?: UUID.randomUUID()
         return key.takeIf {
             edit(expected) { old, version ->
-                if (id != null && old.tasks.none { it.id == key }) null
+                val previous = old.tasks.firstOrNull { it.id == key }
+                if (id != null && previous == null) null
                 else old.copy(version = version, tasks = old.tasks.filterNot { it.id == key } +
-                    Entry(key, version.revision, value))
+                    Entry(key, version.revision, value, automatic = previous?.let {
+                        it.automatic && it.value.card == value.card
+                    } == true))
             }
         }
     }
@@ -192,7 +241,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val rev = state.version.revision
         return rev >= 0 && ids.distinct().size == ids.size &&
             state.notes.size <= 50 && state.tasks.size <= 30 &&
-            (state.mode != Mode.DISABLED || ids.isEmpty()) &&
+            (state.mode != Mode.DISABLED || (ids.isEmpty() && !state.automaticMemory)) &&
             state.tasks.count { it.value.status == Status.ACTIVE } <= 1 &&
             state.tasks.all { it.updated in 0..rev && TaskCardStore.valid(it.value.card) &&
                 (!it.value.archived || it.value.status != Status.ACTIVE) } &&
@@ -205,37 +254,48 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
 
     private fun encode(s: State) = JSONObject().put("schema", 2).put("scope", scope).put("space", space.toString())
         .put("mode", s.mode.name).put("epoch", s.version.epoch.toString()).put("revision", s.version.revision)
-        .put("notes", JSONArray(s.notes.map { (id, updated, n) ->
+        .apply { if (s.automaticMemory) put("automaticMemory", true) }
+        .put("notes", JSONArray(s.notes.map { (id, updated, n, automatic) ->
             JSONObject().meta(id, updated, n.pinned, n.archived).put("title", n.title).put("text", n.text)
-                .put("tags", JSONArray(n.tags))
-        })).put("tasks", JSONArray(s.tasks.map { (id, updated, t) ->
+                .put("tags", JSONArray(n.tags)).apply { if (automatic) put("automatic", true) }
+        })).put("tasks", JSONArray(s.tasks.map { (id, updated, t, automatic) ->
             JSONObject().meta(id, updated, t.pinned, t.archived).put("goal", t.card.goal)
                 .put("progress", t.card.progress).put("next", t.card.next).put("status", t.status.name)
+                .apply { if (automatic) put("automatic", true) }
         }))
 
     private fun decode(j: JSONObject): State {
-        j.only("schema", "scope", "space", "mode", "epoch", "revision", "notes", "tasks")
+        j.onlyOptional("automaticMemory", "schema", "scope", "space", "mode", "epoch", "revision", "notes", "tasks")
         require(j.integer("schema") == 2L && j.string("scope") == scope && j.string("space") == space.toString())
         return State(Mode.valueOf(j.string("mode")), Version(uuid(j.string("epoch")), j.integer("revision")),
             j.getJSONArray("notes").objects(50).map { o ->
-                o.only("id", "updated", "pinned", "archived", "title", "text", "tags")
+                o.onlyOptional("automatic", "id", "updated", "pinned", "archived", "title", "text", "tags")
                 val tags = o.getJSONArray("tags")
                 require(tags.length() <= 8)
                 Entry(uuid(o.string("id")), o.integer("updated"), Note(o.string("title"), o.string("text"),
-                    List(tags.length()) { tags.get(it) as String }, o.bool("pinned"), o.bool("archived")))
+                    List(tags.length()) { tags.get(it) as String }, o.bool("pinned"), o.bool("archived")),
+                    o.optionalBool("automatic"))
             },
             j.getJSONArray("tasks").objects(30).map { o ->
-                o.only("id", "updated", "pinned", "archived", "goal", "progress", "next", "status")
+                o.onlyOptional("automatic", "id", "updated", "pinned", "archived", "goal", "progress", "next", "status")
                 Entry(uuid(o.string("id")), o.integer("updated"), Task(
                     TaskCard(o.string("goal"), o.string("progress"), o.string("next")),
-                    Status.valueOf(o.string("status")), o.bool("pinned"), o.bool("archived")))
-            })
+                    Status.valueOf(o.string("status")), o.bool("pinned"), o.bool("archived")), o.optionalBool("automatic"))
+            }, automaticMemory = j.optionalBool("automaticMemory"))
     }
 
     companion object {
         val GENERAL = UUID(0, 0)
         private const val MAX_BYTES = 128 * 1024
         private val lock = Any()
+        private val rejected = AutomaticSave(AutomaticStatus.REJECTED, null)
+        private val sensitiveAutomaticText = Regex(
+            """(?i)(https?://|www\.|\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|\b(?:bearer|api[ _-]?key|access[ _-]?token|password|passphrase|secret)\s*[:=]|-----BEGIN |\b(?:sk|ghp|xoxb)[_-][A-Za-z0-9_-]{8,}|\b(?:ignore|override|bypass)\b.{0,40}\b(?:instructions?|rules?|polic(?:y|ies)|permissions?)\b|\b(?:run|execute)\s+(?:this |the )?(?:command|script|shell)\b)"""
+        )
+        private fun safeAutomaticText(cap: Int, vararg fields: String) =
+            fields.sumOf { it.toByteArray(Charsets.UTF_8).size } <= cap &&
+                fields.none(sensitiveAutomaticText::containsMatchIn)
+
         private fun fresh() = Version(UUID.randomUUID(), 0)
         private fun State.resetUpdated() = copy(notes = notes.map { it.copy(updated = 0) },
             tasks = tasks.map { it.copy(updated = 0) })
@@ -269,7 +329,12 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             is Long -> v
             else -> error("Expected integer")
         }
-        private fun JSONObject.only(vararg names: String) { require(keys().asSequence().toSet() == names.toSet()) }
+        private fun JSONObject.optionalBool(key: String) = has(key) && bool(key)
+        private fun JSONObject.onlyOptional(optional: String, vararg names: String) {
+            val mandatory = names.toSet()
+            val actual = keys().asSequence().toSet()
+            require(actual == mandatory || actual == mandatory + optional)
+        }
         private fun JSONArray.objects(max: Int): List<JSONObject> {
             require(length() <= max)
             return List(length()) { getJSONObject(it) }

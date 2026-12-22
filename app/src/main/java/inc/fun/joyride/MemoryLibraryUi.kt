@@ -29,6 +29,7 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
@@ -569,7 +570,7 @@ internal class MemoryLibraryUi(
                 count++
                 val value = entry.value
                 val status = label(statusLabels[value.status.ordinal])
-                results.card(value.card.goal, value.card.next, summary(status, value.archived), value.pinned,
+                results.card(value.card.goal, value.card.next, summary(status, value.archived, entry.automatic), value.pinned,
                     open = { editTask(state, entry) }, togglePin = {
                         val saved = store()?.putTask(state.version, value.copy(pinned = !value.pinned), entry.id)
                         if (saved != null) refreshLibrary() else failed()
@@ -577,7 +578,7 @@ internal class MemoryLibraryUi(
             } else current.searchNotes(query, archived).forEach { entry ->
                 count++
                 val value = entry.value
-                results.card(value.title, value.text, summary(null, value.archived), value.pinned,
+                results.card(value.title, value.text, summary(null, value.archived, entry.automatic), value.pinned,
                     open = { editNote(state, entry) }, togglePin = {
                         val saved = store()?.putNote(state.version, value.copy(pinned = !value.pinned), entry.id)
                         if (saved != null) refreshLibrary() else failed()
@@ -638,6 +639,10 @@ internal class MemoryLibraryUi(
         panel.gap(8)
         panel.divider()
         panel.gap(12)
+        renderAutomaticMemory(panel, state)
+        panel.gap(8)
+        panel.divider()
+        panel.gap(12)
         panel.heading(R.string.memory_library_data_management)
         panel.text(label(R.string.memory_library_data_management_help), 13f)
         panel.button(R.string.memory_library_clear, destructive = true) {
@@ -650,6 +655,52 @@ internal class MemoryLibraryUi(
                 store()?.disable(state.version) == true
             }
         }
+    }
+
+    private fun renderAutomaticMemory(panel: LinearLayout, state: State) {
+        val paused = state.mode == Mode.PAUSED
+        panel.addView(Switch(themed).apply {
+            setText(R.string.memory_automatic_title)
+            setTextColor(ink)
+            textSize = 16f
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            switchPadding = dp(12)
+            background = tap(radius = 0)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(6), dp(4), dp(6), dp(4))
+            val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+            thumbTintList = ColorStateList(states, intArrayOf(accent, subtle))
+            trackTintList = ColorStateList(states, intArrayOf(Color.rgb(38, 119, 129), outline))
+            isChecked = state.automaticMemory
+            isEnabled = !paused || state.automaticMemory
+            filterTouchesWhenObscured = true
+            var resetting = false
+            setOnCheckedChangeListener { _, checked ->
+                if (resetting) return@setOnCheckedChangeListener
+                resetting = true
+                isChecked = state.automaticMemory
+                resetting = false
+                if (!checked) {
+                    if (store()?.setAutomaticMemory(state.version, false) == true) refreshSettings() else failed()
+                } else if (!paused) {
+                    AlertDialog.Builder(themed).setTitle(R.string.memory_automatic_title)
+                        .setMessage(R.string.memory_automatic_consent)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.memory_automatic_enable) { _, _ ->
+                            if (store()?.setAutomaticMemory(state.version, true) == true) refreshSettings() else failed()
+                        }
+                        .show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+                }
+            }
+        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        val detail = when {
+            paused && state.automaticMemory -> R.string.memory_automatic_paused_on
+            paused -> R.string.memory_automatic_paused_off
+            state.automaticMemory -> R.string.memory_automatic_on
+            else -> R.string.memory_automatic_off
+        }
+        panel.text(label(detail), 13f)
     }
 
     private fun renderSessionMemory(panel: LinearLayout) {
@@ -668,8 +719,9 @@ internal class MemoryLibraryUi(
         panel.addView(section)
     }
 
-    private fun summary(status: String?, archived: Boolean) =
-        listOfNotNull(status, label(R.string.memory_library_archived).takeIf { archived }).joinToString(" · ")
+    private fun summary(status: String?, archived: Boolean, automatic: Boolean) =
+        listOfNotNull(status, label(R.string.memory_library_archived).takeIf { archived },
+            label(R.string.memory_automatic_saved_by_joy).takeIf { automatic }).joinToString(" · ")
 
     private fun LinearLayout.card(title: String, description: String, flags: String, pinned: Boolean,
         open: () -> Unit, togglePin: () -> Unit) {

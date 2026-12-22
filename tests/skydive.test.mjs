@@ -412,6 +412,21 @@ test('foreground labels go to the current window without typing or yielding', as
   await stream.stop();
 });
 
+test('foreground label and completed text ink send the same private memory marker to native dispatch', async () => {
+  const {stream,calls} = await setup({skydive_open:() =>
+    ({app:'org.example',stream_id:'a',foreground:true,ink:true}), skydive_frame:() => video(1)});
+  await stream.next({video:true});
+  const text = 'JOY_MEMORY_V2 {"kind":"note","title":"Synthetic","text":"Three items."}';
+  const label = {type:'computer.label',text};
+  const ink = {type:'computer.ink',tool:'text1',points:['5,8'],text};
+  const sent = await stream.receive(commands(1,ready('label',label),ready('ink',ink)));
+  assert.deepEqual(sent.results.map(r=>r.status),['succeeded','succeeded']);
+  assert.deepEqual(calls.slice(2).map(({op,params})=>[op,params.input_window,params.text,params.xy]),[
+    ['skydive_label',7,text,undefined], ['skydive_ink',7,text,[5,8]],
+  ]);
+  await stream.stop();
+});
+
 test('a recovered link requires a freshly published frame, including across an outstanding read', async () => {
   const pending = Promise.withResolvers();
   let n = 0;

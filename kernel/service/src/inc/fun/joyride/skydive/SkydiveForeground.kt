@@ -49,6 +49,21 @@ class SkydiveForeground : android.app.Service() {
     internal var selectedMemoryRequired = false
         private set
     @Volatile private var selectedMemory: SelectedMemoryTransport<MultiNoteContextSelector.Request>? = null
+    internal var automaticMemoryRequired = false
+        private set
+    internal var suppressMemory = false
+        private set
+    @Volatile private var automaticMemory: SelectedMemoryTransport<AutomaticMemoryBroker.Request>? = null
+    private var automaticCapture: AutomaticMemoryCapture? = null
+
+    private fun withAutomatic(request: AutomaticMemoryBroker.Request, action: () -> Boolean): Boolean =
+        runCatching {
+            request.scope.space == MultiNoteStore.GENERAL &&
+                MultiNoteStore.withAuthorizedProbe(this, request.scope.account, MultiNoteStore.GENERAL) { store ->
+                    MultiNoteContextSelector.withAutomaticCurrent(store, request.scope, request.reviewed) { action() }
+                }
+        }.getOrDefault(false)
+
     private var selectedMemoryStarted = false
     private var selectedMemoryPending = false
 
@@ -63,12 +78,15 @@ class SkydiveForeground : android.app.Service() {
         }.getOrNull()
 
     internal fun consumeSelectedMemory(nonce: String): String? =
-        selectedMemory?.consume(nonce) { request ->
+        automaticMemory?.consume(nonce) { request ->
+            if (withAutomatic(request) { true }) request.reviewed.context?.serialized ?: "{}" else null
+        } ?: selectedMemory?.consume(nonce) { request ->
             resolveSelected(request)?.also { reviewedSelection = it }?.serialized
         }
 
     internal fun sendSelectedMemoryOnce(nonce: String, enqueue: () -> Boolean): Boolean =
-        selectedMemory?.send(nonce) { request ->
+        if (automaticMemoryRequired) automaticMemory?.send(nonce) { withAutomatic(it, enqueue) } == true
+        else selectedMemory?.send(nonce) { request ->
             val reviewed = reviewedSelection
             reviewedSelection = null
             runCatching {
@@ -80,11 +98,16 @@ class SkydiveForeground : android.app.Service() {
         } == true
 
     internal fun onSelectedMemoryResult(nonce: String, received: Boolean) {
-        if (active !== this || !selectedMemoryPending || selectedMemory?.nonce != nonce) return
+        if (active !== this || !selectedMemoryPending ||
+            (selectedMemory?.nonce != nonce && automaticMemory?.nonce != nonce)) return
         selectedMemoryPending = false
+        automaticCapture?.acknowledge(received)
         taskMemorySession.acknowledge(received)
-        Toast.makeText(this, if (received) R.string.memory_probe_received else R.string.memory_probe_unconfirmed,
-            Toast.LENGTH_LONG).show()
+        // Automatic readiness is routine; a valid receipt still gates memory and controls.
+        if (showMemoryStartupReceipt(automaticMemoryRequired, received)) {
+            Toast.makeText(this, if (received) R.string.memory_probe_received else R.string.memory_probe_unconfirmed,
+                Toast.LENGTH_LONG).show()
+        }
     }
 
     private var taskMemoryHandle: TaskMemoryAccess.Handle? = null
@@ -157,20 +180,30 @@ class SkydiveForeground : android.app.Service() {
         memoryProbeAttempt = MemoryProbeAttempt()
         memoryProbeCapture = MemoryProbeCapture()
         memoryProbePending = false
-        val selectionNonce = intent?.getStringExtra(SelectedMemoryBroker.EXTRA_NONCE)
-        selectedMemoryRequired = intent?.getBooleanExtra(SelectedMemoryBroker.EXTRA_REQUIRED, false) == true ||
-            selectionNonce != null
+        suppressMemory = intent.getBooleanExtra(AutomaticMemoryBroker.EXTRA_SUPPRESS_ALL, false)
+        val selectionNonce = intent.getStringExtra(SelectedMemoryBroker.EXTRA_NONCE)
+        selectedMemoryRequired = !suppressMemory &&
+            (intent.getBooleanExtra(SelectedMemoryBroker.EXTRA_REQUIRED, false) || selectionNonce != null)
+        val automaticNonce = intent.getStringExtra(AutomaticMemoryBroker.EXTRA_NONCE)
+        automaticMemoryRequired = !suppressMemory && !selectedMemoryRequired &&
+            (intent.getBooleanExtra(AutomaticMemoryBroker.EXTRA_REQUIRED, false) || automaticNonce != null)
+        val autoRequest = if (automaticMemoryRequired && task.isEmpty() && isMemoryProbePackage && automaticNonce != null)
+            AutomaticMemoryBroker.claim(automaticNonce) else null
+        automaticMemory = if (autoRequest != null && automaticNonce != null)
+            SelectedMemoryTransport(automaticNonce, autoRequest) else null
+        automaticCapture = autoRequest?.let(::AutomaticMemoryCapture)
         selectedMemory = if (selectedMemoryRequired && task.isEmpty() && isMemoryProbePackage && selectionNonce != null)
             SelectedMemoryBroker.claim(selectionNonce)?.let { SelectedMemoryTransport(selectionNonce, it) } else null
         reviewedSelection = null
         selectedMemoryStarted = false
         selectedMemoryPending = false
-        taskMemoryHandle = if (!selectedMemoryRequired && task.isEmpty()) TaskMemoryAccess.handle(this) else null
+        taskMemoryHandle = if (!suppressMemory && !selectedMemoryRequired && !automaticMemoryRequired && task.isEmpty()) TaskMemoryAccess.handle(this) else null
         val cardState = taskMemoryHandle?.store?.state()
-        taskMemoryConfigured = selectedMemoryRequired || cardState != null
-        taskMemorySessionEnabled = cardState?.mode == TaskCardMode.ENABLED
-        taskMemorySession = TaskMemorySession(selectedMemoryRequired || taskMemorySessionEnabled)
-        if (selectedMemoryRequired) taskMemorySession.revokeCapture()
+        taskMemoryConfigured = selectedMemoryRequired || automaticMemoryRequired || suppressMemory || cardState != null
+        taskMemorySessionEnabled = !suppressMemory && !automaticMemoryRequired && cardState?.mode == TaskCardMode.ENABLED
+        taskMemorySession = TaskMemorySession(automaticMemoryControlsLocked(selectedMemoryRequired, automaticMemoryRequired,
+            suppressMemory, taskMemorySessionEnabled))
+        if (selectedMemoryRequired || automaticMemoryRequired || suppressMemory) taskMemorySession.revokeCapture()
         ax = access
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
@@ -212,7 +245,18 @@ class SkydiveForeground : android.app.Service() {
         if (voice) microphone?.connect()
         publishIndicators()
         // New user-started voice session only. Duplicate readiness or a missing receipt never retries.
-        if (selectedMemoryRequired) {
+        if (automaticMemoryRequired) {
+            if (voice && !selectedMemoryStarted) {
+                selectedMemoryStarted = true
+                val automatic = automaticMemory
+                selectedMemoryPending = automatic != null && automatic.enqueue { withAutomatic(it) { true } } &&
+                    peer?.sendSelectedMemory(automatic.nonce) == true
+                if (!selectedMemoryPending) {
+                    automatic?.close()
+                    Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+                }
+            }
+        } else if (selectedMemoryRequired) {
             if (voice && !selectedMemoryStarted) {
                 selectedMemoryStarted = true
                 val selection = selectedMemory
@@ -355,6 +399,23 @@ class SkydiveForeground : android.app.Service() {
         }
     }
 
+    private fun captureAutomaticAnnotation(label: String, inputGeneration: Long): Boolean {
+        val capture = automaticCapture ?: return false
+        val scope = capture.request.scope
+        fun current() = active === this && sessionReady && microphone != null &&
+            automaticCapture === capture && inputGeneration == generation
+        val saved = capture.capture(label, current(), SystemClock.elapsedRealtime()) { version, candidate ->
+            var result = MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.REJECTED, null)
+            MultiNoteStore.withAuthorizedProbe(this, scope.account, MultiNoteStore.GENERAL) { store ->
+                result = store.applyAutomaticCandidate(scope.account, scope.space, version, candidate, ::current)
+                true
+            }
+            result
+        }
+        if (saved) Toast.makeText(this, R.string.memory_automatic_entry_saved, Toast.LENGTH_SHORT).show()
+        return saved
+    }
+
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
         if (active !== this) return done(false)
         if (method == "drag" && p.optString("phase") == "cancel") {
@@ -371,6 +432,9 @@ class SkydiveForeground : android.app.Service() {
             controls?.wakeCursor()
         }
         try {
+            if (isMemoryProbePackage) routeAutomaticMemoryAnnotation(method, p, w, h) { text ->
+                captureAutomaticAnnotation(text, p.optLong("input_window", -1))
+            }?.let { return done(it) }
             when (method) {
                 "skydive_label" -> {
                     val label = p.getString("text")
@@ -405,6 +469,10 @@ class SkydiveForeground : android.app.Service() {
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
+        automaticCapture?.close()
+        automaticCapture = null
+        automaticMemory?.close()
+        automaticMemory = null
         selectedMemory?.close()
         selectedMemory = null
         reviewedSelection = null

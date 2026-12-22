@@ -62,3 +62,33 @@ An invalid selected attempt does not send the old v1 card. The existing
 control lock remains active; a valid receipt only enables the user's existing
 explicit unlock action. Failure leaves controls locked; end the session and
 review a fresh selection rather than retrying it in place.
+
+## Automatic memory in the preview
+
+Automatic memory is off by default. A single separate opt-in covers local
+Joy-saved entries and the bounded startup recap of eligible Joy-saved entries.
+A deliberate Home voice Start activates it; widget, quick tile, and reconnect
+do not. Manual selected context wins for that session and has no writeback.
+Start without memory skips both library and legacy memory. A no-memory session uses the ordinary non-memory device-action protections.
+
+The existing typed channel sends setup and, when applicable, a bounded recap
+under the exact account/library epoch guard. The phone only accepts a small
+versioned annotation from a matching live session/window after the setup
+receipt. Acceptance does not unlock device actions. It saves at most four
+attempted candidates per session, at least four seconds apart, and does not
+retry after Stop, return to the network, invalidation, or a missing receipt.
+No raw transcript, camera content, or new API is requested or stored by this
+feature. The annotation is not painted as raw text over the user's apps.
+
+Joy is instructed to use only facts and tasks the user clearly states in the
+current session. The app cannot independently prove a spoken user turn or
+guarantee that a candidate is accurate or free of sensitive information, so
+review the Joy-saved entries in the library and exclude or remove any that are
+wrong. The app does not force a final annotation when a session ends; a candidate
+that has not been received before Stop is not saved.
+
+The new reader accepts the previous local library schema. Once opt-in or
+Joy provenance has been recorded, an older strict APK may reject that library.
+Turning automatic memory off stops capture and recap but does not remove
+provenance. Do not blindly downgrade the APK or reset the library to repair an
+older build; preserve the local data and continue with a compatible reader.

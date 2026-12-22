@@ -20,6 +20,53 @@ internal object MultiNoteContextSelector {
     data class Context(val version: MultiNoteStore.Version, val notes: List<NoteExcerpt>,
         val tasks: List<TaskExcerpt>, val serialized: String)
 
+    data class AutomaticSelection(val version: MultiNoteStore.Version, val request: Request?, val context: Context?)
+
+    fun automaticSelection(store: MultiNoteStore, scope: Scope): AutomaticSelection? {
+        val state = store.contextState(scope.account, scope.space) ?: return null
+        return automaticSelection(Snapshot(scope, state))
+    }
+
+    /** Consent, current scoped revision, provenance and exact payload are rechecked at local enqueue. */
+    fun withAutomaticCurrent(store: MultiNoteStore, scope: Scope, reviewed: AutomaticSelection,
+        use: (AutomaticSelection) -> Boolean): Boolean =
+        store.withContextState(scope.account, scope.space) { state ->
+            val current = automaticSelection(Snapshot(scope, state))
+            current != null && current == reviewed && use(current)
+        } ?: false
+
+    fun automaticSelection(snapshot: Snapshot): AutomaticSelection? {
+        val scope = snapshot.scope
+        val state = snapshot.state
+        if (!accountPattern.matches(scope.account) || scope.space != MultiNoteStore.GENERAL ||
+            state.mode != MultiNoteStore.Mode.ENABLED || !state.automaticMemory) return null
+        val tasks = state.tasks.asSequence()
+            .filter { it.automatic && !it.value.archived && it.value.status != MultiNoteStore.Status.DONE }
+            .sortedWith(compareByDescending<MultiNoteStore.Entry<MultiNoteStore.Task>> {
+                it.value.status == MultiNoteStore.Status.ACTIVE
+            }.thenByDescending { it.value.pinned }.thenByDescending { it.updated }.thenBy { it.id.toString() })
+        val notes = state.notes.asSequence().filter { it.automatic && !it.value.archived }.sortedWith(
+            compareByDescending<MultiNoteStore.Entry<MultiNoteStore.Note>> { it.value.pinned }
+                .thenByDescending { it.updated }.thenBy { it.id.toString() })
+        var request = Request(scope, state.version, emptyList(), emptyList())
+        var context: Context? = null
+        for (task in tasks) {
+            if (request.taskIds.size == MAX_PER_KIND) break
+            val proposed = request.copy(taskIds = request.taskIds + task.id)
+            val fit = select(proposed, snapshot) ?: continue
+            request = proposed
+            context = fit
+        }
+        for (note in notes) {
+            if (request.noteIds.size == MAX_PER_KIND) break
+            val proposed = request.copy(noteIds = request.noteIds + note.id)
+            val fit = select(proposed, snapshot) ?: continue
+            request = proposed
+            context = fit
+        }
+        return AutomaticSelection(state.version, request.takeIf { context != null }, context)
+    }
+
     fun fromStore(store: MultiNoteStore, request: Request): Context? {
         if (!validRequest(request)) return null
         val state = store.contextState(request.scope.account, request.scope.space) ?: return null

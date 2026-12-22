@@ -47,8 +47,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private val login = ChatLogin(owner)
     private val voice = task.isEmpty()
     private val ink = true
-    private val selectedMemory = voice && owner.isMemoryProbePackage && owner.selectedMemoryRequired
-    private val memoryProbe = voice && owner.isMemoryProbePackage && !owner.selectedMemoryRequired
+    private val selectedMemory = voice && owner.isMemoryProbePackage && (owner.selectedMemoryRequired || owner.automaticMemoryRequired)
+    private val memoryProbe = voice && owner.isMemoryProbePackage && !owner.selectedMemoryRequired && !owner.automaticMemoryRequired && !owner.suppressMemory
     private val taskCard = memoryProbe && owner.taskMemorySessionEnabled
     private var egl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
@@ -215,7 +215,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 if (closed) return@launch
                 stage = "Answer"
                 calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink)
-                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true) })
+                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true); if (owner.automaticMemoryRequired) put("automaticMemory", true) })
                 Description().also { peer.setRemoteDescription(it,
                     SessionDescription(SessionDescription.Type.ANSWER, answer.sdp())) }.await()
             } catch (e: SkydiveSignaling.Status) {
