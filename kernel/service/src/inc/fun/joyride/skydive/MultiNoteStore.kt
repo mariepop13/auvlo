@@ -40,6 +40,18 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
 
     fun read(): Read = synchronized(lock) { readLocked() }
 
+    /** Scope-checked local read for an explicit context selection. */
+    fun contextState(expectedAccount: String, expectedSpace: UUID): State? =
+        withContextState(expectedAccount, expectedSpace) { it }
+
+    /** Keep callback synchronous and nonblocking. Caller must take any transport lock first. */
+    fun <T> withContextState(expectedAccount: String, expectedSpace: UUID, use: (State) -> T): T? =
+        synchronized(lock) {
+            if (scope != expectedAccount || space != expectedSpace) return null
+            val state = (readLocked() as? Read.Loaded)?.state?.takeIf { it.mode == Mode.ENABLED } ?: return null
+            use(state)
+        }
+
     private fun readLocked(): Read = try {
         if (Files.notExists(path, NOFOLLOW_LINKS)) Read.Missing
         else {
@@ -298,6 +310,19 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                 if (removed) pendingInProcess.remove(scope)
                 removed
             }
+
+        /**
+         * Preserve authorization through the local enqueue. Account cleanup uses this
+         * same process lock. Caller holds the transport lock first and must not wait
+         * on the network or call transport asynchronously from the callback.
+         */
+        fun withAuthorizedProbe(context: Context, expectedAccount: String, space: UUID,
+            use: (MultiNoteStore) -> Boolean): Boolean = synchronized(lock) {
+            if (space != GENERAL) return false
+            val store = forProbe(context, space) ?: return false
+            if (store.scope != expectedAccount) return false
+            use(store)
+        }
 
         /** Same exact package/debug + account scope gate as the single-card probe. */
         fun forProbe(context: Context, space: UUID): MultiNoteStore? = synchronized(lock) {

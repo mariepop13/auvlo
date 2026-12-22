@@ -4,14 +4,14 @@
     <string name="memory_library_settings">Memory settings</string>
     <string name="memory_library_controls">Local library</string>
     <string name="memory_library_back">Back</string>
-    <string name="memory_library_disclosure">Notes and tasks stay on this device. Joy uses the original task card in sessions.</string>
+    <string name="memory_library_disclosure">Notes and tasks stay on this device unless you choose to send selected text to ChatGPT once. The original task card is separate.</string>
     <string name="memory_library_consent">Enable this local library for your current account? Your existing task card, if present, will be copied without changing the original.</string>
     <string name="memory_library_reenable_consent">Turn the local library back on? It starts empty. Deleted entries won’t be restored, and Joy’s original task card won’t be copied again.</string>
     <string name="memory_library_enable">Enable library</string>
     <string name="memory_library_disabled">Library off</string>
     <string name="memory_library_disabled_help">Turning it on starts a new, empty library. Joy’s task card is separate.</string>
     <string name="memory_library_not_setup">Set up your library</string>
-    <string name="memory_library_on">Notes and tasks stay on this phone.</string>
+    <string name="memory_library_on">Notes and tasks stay on this phone unless you choose to send selected text to ChatGPT once.</string>
     <string name="memory_library_paused">Paused. You can still edit notes and tasks on this phone.</string>
     <string name="memory_library_pause">Pause library</string>
     <string name="memory_library_resume">Resume library</string>
@@ -61,4 +61,28 @@
     <string name="memory_library_delete">Delete entry</string>
     <string name="memory_library_delete_message">Permanently delete this entry from the local library?</string>
     <string name="memory_library_wipe_error">Could not finish clearing local memory. The library may be blocked for this account until you try signing out again.</string>
+    <string name="memory_context_heading">Next voice session</string>
+    <string name="memory_context_choose">Choose context</string>
+    <string name="memory_context_cancel_selection">Cancel selection</string>
+    <string name="memory_context_needs_enabled">Enable or resume the library to choose context for Joy.</string>
+    <string name="memory_context_limits">Select up to two notes and two open tasks. Archived entries and completed tasks are not shared.</string>
+    <string name="memory_context_open_tasks">Open tasks</string>
+    <string name="memory_context_no_notes">No unarchived notes.</string>
+    <string name="memory_context_no_tasks">No open, unarchived tasks.</string>
+    <string name="memory_context_limit_reached">Choose no more than two in each group.</string>
+    <string name="memory_context_review">Review selection</string>
+    <string name="memory_context_note">Note</string>
+    <string name="memory_context_task">Task</string>
+    <string name="memory_context_consent">Only the text shown below will be sent from your library to ChatGPT, once, if you confirm when starting a voice session from Joyride Home. Joy will not write back to your library. Cancelling before the send prevents sharing; it cannot take back text already sent.</string>
+    <string name="memory_context_use_once">Use once</string>
+    <string name="memory_context_expired">This selection is no longer valid. Choose context again.</string>
+    <string name="memory_context_cannot_use">This selection is too long or contains unsupported characters. Choose fewer or shorter entries.</string>
+    <string name="memory_context_start_title">Start with selected context?</string>
+    <string name="memory_context_start_message">Send the text you reviewed to ChatGPT once in this voice session?</string>
+    <string name="memory_context_start_selected">Start with selection</string>
+    <string name="memory_context_start_without">Start without it</string>
+    <plurals name="memory_context_queued">
+        <item quantity="one">%d entry ready for one voice session from Home.</item>
+        <item quantity="other">%d entries ready for one voice session from Home.</item>
+    </plurals>
 </resources>

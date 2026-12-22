@@ -47,7 +47,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private val login = ChatLogin(owner)
     private val voice = task.isEmpty()
     private val ink = true
-    private val memoryProbe = voice && owner.isMemoryProbePackage
+    private val selectedMemory = voice && owner.isMemoryProbePackage && owner.selectedMemoryRequired
+    private val memoryProbe = voice && owner.isMemoryProbePackage && !owner.selectedMemoryRequired
     private val taskCard = memoryProbe && owner.taskMemorySessionEnabled
     private var egl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
@@ -62,6 +63,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     @Volatile private var exchange: SkydiveSignaling? = null
     @Volatile private var closed = false
     @Volatile private var live = false
+    @Volatile private var linkLost = false
     private val calls = SkydiveCalls(owner, ::send, ::activate, { outcome ->
         when (outcome) {
             SkydiveCalls.Outcome.FINISHED -> finish(null)
@@ -69,15 +71,23 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             SkydiveCalls.Outcome.ACCESS_DENIED -> finish("Skydive access denied", denied = true)
             SkydiveCalls.Outcome.LIMITED -> finish(USAGE_LIMIT_MESSAGE)
         }
-    }, if (memoryProbe) owner::onMemoryProbeResult else null, owner::dispatch)
+    }, if (memoryProbe) owner::onMemoryProbeResult else null,
+        if (selectedMemory) owner::consumeSelectedMemory else null,
+        if (selectedMemory) owner::onSelectedMemoryResult else null, owner::dispatch)
     private fun finish(reason: String?, denied: Boolean = false) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied) }
     }
-    private fun send(text: String) {
+    private fun send(text: String, selectedNonce: String?) {
         if (closed) return
         scope.launch {
-            if (!closed && channel?.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray()), false)) != true)
-                finish("Connection lost")
+            if (closed) return@launch
+            val enqueue = { !closed && channel?.send(DataChannel.Buffer(ByteBuffer.wrap(text.toByteArray()), false)) == true }
+            if (selectedNonce != null) {
+                if (!selectedMemory || !owner.sendSelectedMemoryOnce(selectedNonce) {
+                    !linkLost && channel?.state() == DataChannel.State.OPEN && enqueue()
+                })
+                    main.post { if (!closed) owner.onSelectedMemoryResult(selectedNonce, false) }
+            } else if (!enqueue()) finish("Connection lost")
         }
     }
 
@@ -86,6 +96,12 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     fun sendMemoryProbe(note: String): Boolean {
         if (!memoryProbe || taskCard || !live || closed || !MemoryProbeNote.isSafe(note)) return false
         calls.post("memory-probe", note)
+        return true
+    }
+
+    fun sendSelectedMemory(nonce: String): Boolean {
+        if (!selectedMemory || !live || closed) return false
+        calls.post("selected-memory", nonce)
         return true
     }
 
@@ -112,7 +128,10 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private val events = object : PeerEvents() {
         override fun onConnectionChange(state: PeerConnectionState) {
             if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||
-                state == PeerConnectionState.CLOSED) finish("Connection lost")
+                state == PeerConnectionState.CLOSED) {
+                linkLost = true
+                finish("Connection lost")
+            }
         }
     }
     private val listener = object : DataChannel.Observer {
@@ -196,7 +215,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 if (closed) return@launch
                 stage = "Answer"
                 calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink)
-                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true) })
+                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true) })
                 Description().also { peer.setRemoteDescription(it,
                     SessionDescription(SessionDescription.Type.ANSWER, answer.sdp())) }.await()
             } catch (e: SkydiveSignaling.Status) {

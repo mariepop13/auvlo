@@ -12,9 +12,11 @@ import java.util.concurrent.Executors
 
 /** A single queue owns the JS heap. The peer can only supply data, never source. */
 internal class SkydiveCalls(
-    context: Context, private val send: (String) -> Unit,
+    context: Context, private val send: (String, String?) -> Unit,
     private val activate: () -> Unit, private val end: (Outcome) -> Unit,
     private val memoryProbeResult: ((Boolean) -> Unit)? = null,
+    private val consumeSelectedMemory: ((String) -> String?)? = null,
+    private val selectedMemoryResult: ((String, Boolean) -> Unit)? = null,
     private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED }
@@ -46,10 +48,22 @@ internal class SkydiveCalls(
                     if (!closed) main.post { end(outcome) }
                     Unit
                 }
-                engine.function("sendMessage") { if (!closed) send(it[0] as String) }
+                engine.function("sendMessage") { if (!closed) send(it[0] as String, it.getOrNull(1) as? String) }
                 if (memoryProbeResult != null) {
                     engine.function("memoryProbeResult") { args ->
                         if (!closed) main.post { if (!closed) memoryProbeResult.invoke(args[0] == true) }
+                        Unit
+                    }
+                }
+                if (consumeSelectedMemory != null && selectedMemoryResult != null) {
+                    engine.function("consumeSelectedMemory") { args ->
+                        val nonce = args.getOrNull(0) as? String
+                        if (closed || nonce == null) "" else consumeSelectedMemory.invoke(nonce).orEmpty()
+                    }
+                    engine.function("selectedMemoryResult") { args ->
+                        val nonce = args.getOrNull(0) as? String
+                        val received = args.getOrNull(1) == true
+                        if (!closed && nonce != null) main.post { if (!closed) selectedMemoryResult.invoke(nonce, received) }
                         Unit
                     }
                 }

@@ -33,15 +33,18 @@ import android.widget.ArrayAdapter
 import android.widget.TextView
 import android.widget.Toast
 import inc.`fun`.joyride.skydive.MultiNoteStore
+import inc.`fun`.joyride.skydive.MultiNoteContextSelector
 import inc.`fun`.joyride.skydive.MultiNoteStore.*
 import inc.`fun`.joyride.skydive.TaskCard
 import java.util.UUID
 
-/** Local General-space preview. No connection to the active Joy voice session. */
+/** Local General-space library with a separate, opt-in review for the next voice session. */
 internal class MemoryLibraryUi(
     private val activity: Activity,
     private val canUse: () -> Boolean,
     private val sessionActions: (addRow: (Int, () -> Unit) -> Unit, refresh: () -> Unit) -> Unit = { _, _ -> },
+    private val queuedSelection: () -> MultiNoteContextSelector.Request? = { null },
+    private val stageSelection: (MultiNoteContextSelector.Request?) -> Boolean = { false },
 ) {
     private val initialScope = ChatLogin(activity).taskMemoryScope()
     private fun store(): MultiNoteStore? {
@@ -54,10 +57,13 @@ internal class MemoryLibraryUi(
     private var archived = false
     private var dialog: Dialog? = null
     private var listScroller: ScrollView? = null
-    private enum class Page { LIBRARY, SETTINGS, EDITOR }
+    private enum class Page { LIBRARY, SETTINGS, EDITOR, SELECT, REVIEW }
     private var currentPage = Page.LIBRARY
     private var libraryScrollY = 0
     private var settingsScrollY = 0
+    private var selectorScrollY = 0
+    private val selectedNotes = LinkedHashSet<UUID>()
+    private val selectedTasks = LinkedHashSet<UUID>()
     private val page = Color.rgb(17, 22, 28)
     private val surface = Color.rgb(24, 32, 41)
     private val outline = Color.rgb(42, 52, 62)
@@ -133,15 +139,144 @@ internal class MemoryLibraryUi(
         val s = store() ?: run { dialog?.dismiss(); return }
         val panel = panel()
         panel.heading(R.string.memory_library_controls)
-        when (val saved = s.read()) {
+        val saved = s.read()
+        when (saved) {
             Read.Invalid -> panel.text(label(R.string.memory_library_error))
             Read.Missing -> enableLibrary(panel, null)
             is Read.Loaded -> if (saved.state.mode == Mode.DISABLED) {
                 enableLibrary(panel, saved.state.version)
             } else renderLibraryControls(panel, saved.state)
         }
+        val state = (saved as? Read.Loaded)?.state
+        panel.gap(12)
+        panel.divider()
+        panel.gap(10)
+        panel.heading(R.string.memory_context_heading)
+        if (state?.mode == Mode.ENABLED) {
+            panel.button(R.string.memory_context_choose) {
+                settingsScrollY = listScroller?.scrollY ?: settingsScrollY
+                selectedNotes.clear()
+                selectedTasks.clear()
+                selectorScrollY = 0
+                showSelector()
+            }
+            queuedSelection()?.let { request ->
+                panel.text(activity.resources.getQuantityString(R.plurals.memory_context_queued,
+                    request.noteIds.size + request.taskIds.size, request.noteIds.size + request.taskIds.size))
+                panel.button(R.string.memory_context_cancel_selection) {
+                    if (store() != null && stageSelection(null)) refreshSettings() else failed()
+                }
+            }
+        } else {
+            panel.text(label(R.string.memory_context_needs_enabled))
+        }
         renderSessionMemory(panel)
         screen(R.string.memory_library_settings, panel, Page.SETTINGS, scrollY = settingsScrollY)
+    }
+
+    private fun selectorRequest(state: State): MultiNoteContextSelector.Request? {
+        val scope = initialScope ?: return null
+        return MultiNoteContextSelector.Request(MultiNoteContextSelector.Scope(scope, MultiNoteStore.GENERAL),
+            state.version, selectedNotes.toList(), selectedTasks.toList())
+    }
+
+    private fun showSelector() {
+        val s = store() ?: run { dialog?.dismiss(); return }
+        val state = (s.read() as? Read.Loaded)?.state?.takeIf { it.mode == Mode.ENABLED }
+            ?: return showSettings()
+        val notes = state.notes.filterNot { it.value.archived }
+        val tasks = state.tasks.filter { !it.value.archived && it.value.status != Status.DONE }
+        selectedNotes.retainAll(notes.map { it.id }.toSet())
+        selectedTasks.retainAll(tasks.map { it.id }.toSet())
+        val panel = panel()
+        panel.text(label(R.string.memory_context_limits))
+        panel.gap(10)
+        val review = styledButton(label(R.string.memory_context_review), primary = true) {
+            val request = selectorRequest(state) ?: return@styledButton
+            val existing = (store()?.read() as? Read.Loaded)?.state
+            if (existing == null || existing.version != request.version || existing.mode != Mode.ENABLED) {
+                Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
+                showSettings()
+                return@styledButton
+            }
+            val context = store()?.let { MultiNoteContextSelector.fromStore(it, request) }
+            if (context == null) {
+                Toast.makeText(activity, R.string.memory_context_cannot_use, Toast.LENGTH_LONG).show()
+                return@styledButton
+            }
+            selectorScrollY = listScroller?.scrollY ?: 0
+            showReview(request, context)
+        }
+        fun updateReview() {
+            review.isEnabled = selectedNotes.isNotEmpty() || selectedTasks.isNotEmpty()
+            review.alpha = if (review.isEnabled) 1f else .5f
+        }
+        fun item(id: UUID, name: String, selected: MutableSet<UUID>) {
+            panel.addView(CheckBox(themed).apply {
+                text = name
+                styleCheck()
+                isChecked = id in selected
+                var reverting = false
+                setOnCheckedChangeListener { _, checked ->
+                    if (reverting) return@setOnCheckedChangeListener
+                    if (checked && selected.size >= 2) {
+                        reverting = true
+                        isChecked = false
+                        reverting = false
+                        Toast.makeText(activity, R.string.memory_context_limit_reached, Toast.LENGTH_SHORT).show()
+                    } else {
+                        if (checked) selected.add(id) else selected.remove(id)
+                        updateReview()
+                    }
+                }
+            }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        panel.heading(R.string.memory_library_notes)
+        if (notes.isEmpty()) panel.text(label(R.string.memory_context_no_notes))
+        notes.forEach { item(it.id, it.value.title, selectedNotes) }
+        panel.gap(12)
+        panel.heading(R.string.memory_context_open_tasks)
+        if (tasks.isEmpty()) panel.text(label(R.string.memory_context_no_tasks))
+        tasks.forEach { item(it.id, it.value.card.goal, selectedTasks) }
+        updateReview()
+        val footer = stack().apply {
+            divider()
+            setPadding(inset(), 0, inset(), dp(6))
+            addView(review, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        screen(R.string.memory_context_choose, panel, Page.SELECT, scrollY = selectorScrollY, footer = footer)
+    }
+
+    private fun showReview(request: MultiNoteContextSelector.Request, context: MultiNoteContextSelector.Context) {
+        val panel = panel()
+        panel.text(label(R.string.memory_context_consent), 15f)
+        context.notes.forEach {
+            panel.gap(12)
+            panel.heading(R.string.memory_context_note)
+            panel.text(it.title, 16f, ink, bold = true)
+            panel.text(it.text, 15f, ink)
+        }
+        context.tasks.forEach {
+            panel.gap(12)
+            panel.heading(R.string.memory_context_task)
+            panel.text(label(R.string.task_card_goal))
+            panel.text(it.goal, 15f, ink)
+            panel.text(label(R.string.task_card_progress))
+            panel.text(it.progress, 15f, ink)
+            panel.text(label(R.string.task_card_next))
+            panel.text(it.next, 15f, ink)
+        }
+        panel.gap(14)
+        panel.button(R.string.memory_context_use_once, primary = true) {
+            if (store()?.let { MultiNoteContextSelector.fromStore(it, request) } != context ||
+                !stageSelection(request)) {
+                Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
+            }
+            selectedNotes.clear()
+            selectedTasks.clear()
+            showSettings()
+        }
+        screen(R.string.memory_context_review, panel, Page.REVIEW)
     }
 
     private fun LinearLayout.heading(id: Int) {
@@ -202,12 +337,14 @@ internal class MemoryLibraryUi(
         hideKeyboard()
         when (currentPage) {
             Page.EDITOR, Page.SETTINGS -> showLibrary(libraryScrollY)
+            Page.SELECT -> showSettings()
+            Page.REVIEW -> showSelector()
             Page.LIBRARY -> dialog?.dismiss()
         }
     }
 
     private fun screen(title: Int, content: LinearLayout, destination: Page,
-        scrollY: Int = 0, action: Pair<Int, () -> Unit>? = null) {
+        scrollY: Int = 0, action: Pair<Int, () -> Unit>? = null, footer: View? = null) {
         if (store() == null) { dialog?.dismiss(); return }
         currentPage = destination
         val root = stack().apply {
@@ -257,6 +394,7 @@ internal class MemoryLibraryUi(
         val scroller = scroll(content)
         listScroller = scroller
         root.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        footer?.let { root.addView(it, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
         val windowDialog = dialog ?: Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setCanceledOnTouchOutside(false)
@@ -308,6 +446,7 @@ internal class MemoryLibraryUi(
             Page.SETTINGS -> refreshSettings()
             Page.EDITOR -> showLibrary(libraryScrollY)
             Page.LIBRARY -> refreshLibrary()
+            Page.SELECT, Page.REVIEW -> showSettings()
         }
     }
 
