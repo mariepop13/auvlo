@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name" translatable="false">Joyride Memory Probe</string>
+    <string name="controls_name">Joyride Memory Probe</string>
+</resources>

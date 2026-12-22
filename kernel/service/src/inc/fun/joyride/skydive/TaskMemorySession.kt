@@ -1,0 +1,63 @@
+package inc.`fun`.joyride.skydive
+
+import android.content.Context
+import inc.`fun`.joyride.ChatLogin
+import java.nio.file.Files
+import java.nio.file.LinkOption
+import java.nio.file.Path
+
+internal object TaskMemoryAccess {
+    data class Handle(val scope: String, val store: TaskCardStore)
+    private fun directory(context: Context): Path =
+        context.noBackupFilesDir.toPath().resolve("joyride-task-card-v1")
+
+    fun handle(context: Context): Handle? {
+        if (!MemoryProbeResume.eligible(context)) return null
+        val scope = ChatLogin(context).taskMemoryScope() ?: return null
+        return Handle(scope, TaskCardStore(directory(context), scope))
+    }
+
+    fun erase(context: Context): Boolean {
+        if (!MemoryProbeResume.eligible(context)) return true
+        return runCatching {
+            val dir = directory(context)
+            val erased = TaskCardStore.eraseAll(dir)
+            if (Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                Files.newDirectoryStream(dir, ".task-card-*.tmp").use { entries ->
+                    entries.forEach { p ->
+                        if (Files.isRegularFile(p, LinkOption.NOFOLLOW_LINKS)) Files.deleteIfExists(p)
+                    }
+                }
+            }
+            erased
+        }.getOrDefault(false)
+    }
+}
+
+/** Main-thread gate owned by one explicitly started session. A transport receipt never unlocks actions. */
+internal class TaskMemorySession(enabled: Boolean) {
+    var controlsLocked = enabled
+        private set
+    private var receipt = false
+    private var captureAllowed = enabled
+    private var count = 0
+    private var lastAttempt: Long? = null
+
+    val canUnlock get() = controlsLocked && receipt
+    fun acknowledge(received: Boolean) { if (controlsLocked) receipt = received }
+    fun unlock(): Boolean {
+        if (!canUnlock) return false
+        controlsLocked = false
+        return true
+    }
+    fun mayDispatch(method: String) = !controlsLocked || method == "skydive_label" || method == "skydive_ink"
+    fun revokeCapture() { captureAllowed = false }
+    fun capture(text: String, shown: Boolean, state: TaskCardState?, now: Long, save: (String) -> Boolean): Boolean? {
+        if (!captureAllowed || !shown || state?.mode != TaskCardMode.ENABLED || count >= 8) return null
+        val card = TaskCardStore.parseAnnotation(text) ?: return null
+        if (state.card == card || lastAttempt?.let { now - it < 5_000 } == true) return null
+        count++
+        lastAttempt = now
+        return save(text)
+    }
+}

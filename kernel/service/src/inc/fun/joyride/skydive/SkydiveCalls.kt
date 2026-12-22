@@ -14,6 +14,7 @@ import java.util.concurrent.Executors
 internal class SkydiveCalls(
     context: Context, private val send: (String) -> Unit,
     private val activate: () -> Unit, private val end: (Outcome) -> Unit,
+    private val memoryProbeResult: ((Boolean) -> Unit)? = null,
     private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED }
@@ -46,6 +47,12 @@ internal class SkydiveCalls(
                     Unit
                 }
                 engine.function("sendMessage") { if (!closed) send(it[0] as String) }
+                if (memoryProbeResult != null) {
+                    engine.function("memoryProbeResult") { args ->
+                        if (!closed) main.post { if (!closed) memoryProbeResult.invoke(args[0] == true) }
+                        Unit
+                    }
+                }
                 engine.function("alarm") { args ->
                     val id = (args[0] as Number).toLong()
                     val task = Runnable { post("alarm", id = id) }
