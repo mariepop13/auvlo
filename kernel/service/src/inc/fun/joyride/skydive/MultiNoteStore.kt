@@ -30,13 +30,20 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val pinned: Boolean = false, val archived: Boolean = false)
     data class Entry<T>(val id: UUID, val updated: Long, val value: T, val automatic: Boolean = false)
     data class State(val mode: Mode, val version: Version, val notes: List<Entry<Note>> = emptyList(),
-        val tasks: List<Entry<Task>> = emptyList(), val automaticMemory: Boolean = false)
+        val tasks: List<Entry<Task>> = emptyList(), val automaticMemory: Boolean = false,
+        val expandedAutomaticMemory: Boolean = false)
     sealed interface AutomaticCandidate {
         data class Note(val title: String, val text: String) : AutomaticCandidate
         data class Task(val card: TaskCard) : AutomaticCandidate
     }
     enum class AutomaticStatus { SAVED, DUPLICATE, REJECTED }
     data class AutomaticSave(val status: AutomaticStatus, val version: Version?)
+    enum class ManagementKind { NOTE, TASK }
+    enum class ManagementReason { DUPLICATE, SIMILAR, COMPLETED }
+    data class ManagementSuggestion(val version: Version, val id: UUID, val kind: ManagementKind,
+        val reason: ManagementReason, val title: String, val preview: String, val relatedTitle: String?,
+        val relatedPreview: String?)
+
     data class Recall(val task: Entry<Task>?, val notes: List<Entry<Note>>)
     sealed interface Read {
         data object Missing : Read
@@ -111,7 +118,29 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val state = (readLocked() as? Read.Loaded)?.state ?: return false
         if (state.version != expected || state.mode == Mode.DISABLED || (enabled && state.mode != Mode.ENABLED)) return false
         if (state.automaticMemory == enabled) return true
-        edit(expected) { old, version -> old.copy(version = version, automaticMemory = enabled) }
+        edit(expected) { old, version -> old.copy(version = version, automaticMemory = enabled,
+            expandedAutomaticMemory = enabled && old.expandedAutomaticMemory) }
+    }
+
+    fun setExpandedAutomaticMemory(expected: Version, enabled: Boolean): Boolean = synchronized(lock) {
+        val state = (readLocked() as? Read.Loaded)?.state ?: return false
+        if (state.version != expected || !state.automaticMemory ||
+            state.mode == Mode.DISABLED || (enabled && state.mode != Mode.ENABLED)) return false
+        if (state.expandedAutomaticMemory == enabled) return true
+        edit(expected) { old, version -> old.copy(version = version, expandedAutomaticMemory = enabled) }
+    }
+
+    /** Apply only a still-current local suggestion; never delete or rewrite entry content. */
+    fun archiveSuggested(expected: Version, id: UUID): Boolean = edit(expected) { old, version ->
+        val suggestion = managementSuggestions(old).singleOrNull { it.id == id } ?: return@edit null
+        when (suggestion.kind) {
+            ManagementKind.NOTE -> old.copy(version = version, notes = old.notes.map {
+                if (it.id == id) it.copy(updated = version.revision, value = it.value.copy(archived = true)) else it
+            })
+            ManagementKind.TASK -> old.copy(version = version, tasks = old.tasks.map {
+                if (it.id == id) it.copy(updated = version.revision, value = it.value.copy(archived = true)) else it
+            })
+        }
     }
 
     /** Append only; the live session guard must be nonblocking and use transport-first lock order. */
@@ -126,7 +155,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             is AutomaticCandidate.Note -> {
                 if (!field(candidate.title, 100) || !field(candidate.text, 320, allowNewlines = true) ||
                     !safeAutomaticText(320, candidate.title, candidate.text)) return rejected
-                if (old.notes.any { it.value.title == candidate.title && it.value.text == candidate.text }) {
+                if (old.notes.any { normalized(it.value.title) == normalized(candidate.title) &&
+                    normalized(it.value.text) == normalized(candidate.text) }) {
                     return AutomaticSave(AutomaticStatus.DUPLICATE, old.version)
                 }
                 old.copy(version = version, notes = old.notes +
@@ -136,7 +166,9 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                 val card = candidate.card
                 if (!TaskCardStore.valid(card) ||
                     !safeAutomaticText(400, card.goal, card.progress, card.next)) return rejected
-                if (old.tasks.any { it.value.card == card }) return AutomaticSave(AutomaticStatus.DUPLICATE, old.version)
+                if (old.tasks.any { normalizedCard(it.value.card) == normalizedCard(card) }) {
+                    return AutomaticSave(AutomaticStatus.DUPLICATE, old.version)
+                }
                 old.copy(version = version, tasks = old.tasks +
                     Entry(UUID.randomUUID(), version.revision, Task(card), automatic = true))
             }
@@ -241,6 +273,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val rev = state.version.revision
         return rev >= 0 && ids.distinct().size == ids.size &&
             state.notes.size <= 50 && state.tasks.size <= 30 &&
+            (!state.expandedAutomaticMemory || state.automaticMemory) &&
             (state.mode != Mode.DISABLED || (ids.isEmpty() && !state.automaticMemory)) &&
             state.tasks.count { it.value.status == Status.ACTIVE } <= 1 &&
             state.tasks.all { it.updated in 0..rev && TaskCardStore.valid(it.value.card) &&
@@ -254,7 +287,10 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
 
     private fun encode(s: State) = JSONObject().put("schema", 2).put("scope", scope).put("space", space.toString())
         .put("mode", s.mode.name).put("epoch", s.version.epoch.toString()).put("revision", s.version.revision)
-        .apply { if (s.automaticMemory) put("automaticMemory", true) }
+        .apply {
+            if (s.automaticMemory) put("automaticMemory", true)
+            if (s.expandedAutomaticMemory) put("expandedAutomaticMemory", true)
+        }
         .put("notes", JSONArray(s.notes.map { (id, updated, n, automatic) ->
             JSONObject().meta(id, updated, n.pinned, n.archived).put("title", n.title).put("text", n.text)
                 .put("tags", JSONArray(n.tags)).apply { if (automatic) put("automatic", true) }
@@ -265,7 +301,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }))
 
     private fun decode(j: JSONObject): State {
-        j.onlyOptional("automaticMemory", "schema", "scope", "space", "mode", "epoch", "revision", "notes", "tasks")
+        j.onlyOptional(setOf("automaticMemory", "expandedAutomaticMemory"), "schema", "scope", "space",
+            "mode", "epoch", "revision", "notes", "tasks")
         require(j.integer("schema") == 2L && j.string("scope") == scope && j.string("space") == space.toString())
         return State(Mode.valueOf(j.string("mode")), Version(uuid(j.string("epoch")), j.integer("revision")),
             j.getJSONArray("notes").objects(50).map { o ->
@@ -281,7 +318,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                 Entry(uuid(o.string("id")), o.integer("updated"), Task(
                     TaskCard(o.string("goal"), o.string("progress"), o.string("next")),
                     Status.valueOf(o.string("status")), o.bool("pinned"), o.bool("archived")), o.optionalBool("automatic"))
-            }, automaticMemory = j.optionalBool("automaticMemory"))
+            }, automaticMemory = j.optionalBool("automaticMemory"),
+            expandedAutomaticMemory = j.optionalBool("expandedAutomaticMemory"))
     }
 
     companion object {
@@ -295,6 +333,72 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         private fun safeAutomaticText(cap: Int, vararg fields: String) =
             fields.sumOf { it.toByteArray(Charsets.UTF_8).size } <= cap &&
                 fields.none(sensitiveAutomaticText::containsMatchIn)
+
+        private fun normalized(value: String): String = buildString {
+            val canonical = Normalizer.normalize(value, Normalizer.Form.NFC)
+            var pendingSpace = false
+            var offset = 0
+            while (offset < canonical.length) {
+                val point = canonical.codePointAt(offset)
+                offset += Character.charCount(point)
+                if (Character.isWhitespace(point) || Character.isSpaceChar(point) || point == 0x0085) {
+                    pendingSpace = isNotEmpty()
+                } else {
+                    if (pendingSpace) append(' ')
+                    appendCodePoint(point)
+                    pendingSpace = false
+                }
+            }
+        }.lowercase(Locale.ROOT)
+        private fun normalizedCard(card: TaskCard) = listOf(card.goal, card.progress, card.next).map(::normalized)
+
+        /** Local review only. Pair older candidates with an earlier, protected or more recent keeper. */
+        fun managementSuggestions(state: State): List<ManagementSuggestion> {
+            if (state.mode == Mode.DISABLED) return emptyList()
+            val notes = state.notes.filter { it.automatic && !it.value.archived }.sortedWith(
+                compareByDescending<Entry<Note>> { it.value.pinned }.thenByDescending { it.updated }
+                    .thenBy { it.id.toString() })
+            val tasks = state.tasks.filter { it.automatic && !it.value.archived }.sortedWith(
+                compareByDescending<Entry<Task>> { it.value.status == Status.ACTIVE }
+                    .thenByDescending { it.value.pinned }.thenBy { it.value.status == Status.DONE }
+                    .thenByDescending { it.updated }.thenBy { it.id.toString() })
+            return (noteSuggestions(state.version, notes) + taskSuggestions(state.version, tasks))
+                .sortedWith(compareBy<ManagementSuggestion> { it.reason.ordinal }.thenBy { it.kind.ordinal }
+                    .thenBy { normalized(it.title) }.thenBy { it.id.toString() })
+        }
+
+        private fun noteSuggestions(version: Version, entries: List<Entry<Note>>) =
+            entries.mapIndexedNotNull { i, entry ->
+                val note = entry.value
+                if (note.pinned) return@mapIndexedNotNull null
+                val previous = entries.take(i).filter { normalized(it.value.title) == normalized(note.title) }
+                val same = previous.firstOrNull { normalized(it.value.text) == normalized(note.text) }
+                val keeper = same ?: previous.firstOrNull() ?: return@mapIndexedNotNull null
+                ManagementSuggestion(version, entry.id, ManagementKind.NOTE,
+                    if (same == null) ManagementReason.SIMILAR else ManagementReason.DUPLICATE,
+                    note.title, note.text, keeper.value.title, keeper.value.text)
+            }
+
+        private fun taskSuggestions(version: Version, entries: List<Entry<Task>>) =
+            entries.mapIndexedNotNull { i, entry ->
+                val task = entry.value
+                if (task.pinned || task.status == Status.ACTIVE) return@mapIndexedNotNull null
+                val card = task.card
+                val previous = entries.take(i).filter {
+                    it.value.status != Status.DONE && normalized(it.value.card.goal) == normalized(card.goal)
+                }
+                val same = previous.firstOrNull { normalizedCard(it.value.card) == normalizedCard(card) }
+                val keeper = same ?: previous.firstOrNull()
+                val reason = when {
+                    same != null -> ManagementReason.DUPLICATE
+                    task.status == Status.DONE -> ManagementReason.COMPLETED
+                    keeper != null -> ManagementReason.SIMILAR
+                    else -> return@mapIndexedNotNull null
+                }
+                ManagementSuggestion(version, entry.id, ManagementKind.TASK, reason, card.goal,
+                    listOf(card.progress, card.next).joinToString("\n"), keeper?.value?.card?.goal,
+                    keeper?.value?.card?.let { listOf(it.progress, it.next).joinToString("\n") })
+            }
 
         private fun fresh() = Version(UUID.randomUUID(), 0)
         private fun State.resetUpdated() = copy(notes = notes.map { it.copy(updated = 0) },
@@ -330,10 +434,12 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             else -> error("Expected integer")
         }
         private fun JSONObject.optionalBool(key: String) = has(key) && bool(key)
-        private fun JSONObject.onlyOptional(optional: String, vararg names: String) {
+        private fun JSONObject.onlyOptional(optional: String, vararg names: String) =
+            onlyOptional(setOf(optional), *names)
+        private fun JSONObject.onlyOptional(optional: Set<String>, vararg names: String) {
             val mandatory = names.toSet()
             val actual = keys().asSequence().toSet()
-            require(actual == mandatory || actual == mandatory + optional)
+            require(actual.containsAll(mandatory) && actual.all { it in mandatory || it in optional })
         }
         private fun JSONArray.objects(max: Int): List<JSONObject> {
             require(length() <= max)

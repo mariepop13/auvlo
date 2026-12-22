@@ -6,6 +6,9 @@ import org.json.JSONObject
 /** Builds local, inert excerpts for review; does not authorize or perform delivery. */
 internal object MultiNoteContextSelector {
     const val MAX_PAYLOAD_BYTES = 2048
+    const val EXPANDED_PAYLOAD_BYTES = 6144
+    const val EXPANDED_MAX_NOTES = 6
+    const val EXPANDED_MAX_TASKS = 4
     private const val MAX_NOTE_BYTES = 320
     private const val MAX_TASK_BYTES = 400
     private const val MAX_PER_KIND = 2
@@ -20,7 +23,8 @@ internal object MultiNoteContextSelector {
     data class Context(val version: MultiNoteStore.Version, val notes: List<NoteExcerpt>,
         val tasks: List<TaskExcerpt>, val serialized: String)
 
-    data class AutomaticSelection(val version: MultiNoteStore.Version, val request: Request?, val context: Context?)
+    data class AutomaticSelection(val version: MultiNoteStore.Version, val request: Request?, val context: Context?,
+        val expanded: Boolean = false)
 
     fun automaticSelection(store: MultiNoteStore, scope: Scope): AutomaticSelection? {
         val state = store.contextState(scope.account, scope.space) ?: return null
@@ -40,6 +44,10 @@ internal object MultiNoteContextSelector {
         val state = snapshot.state
         if (!accountPattern.matches(scope.account) || scope.space != MultiNoteStore.GENERAL ||
             state.mode != MultiNoteStore.Mode.ENABLED || !state.automaticMemory) return null
+        val expanded = state.expandedAutomaticMemory
+        val maxNotes = if (expanded) EXPANDED_MAX_NOTES else MAX_PER_KIND
+        val maxTasks = if (expanded) EXPANDED_MAX_TASKS else MAX_PER_KIND
+        val maxBytes = if (expanded) EXPANDED_PAYLOAD_BYTES else MAX_PAYLOAD_BYTES
         val tasks = state.tasks.asSequence()
             .filter { it.automatic && !it.value.archived && it.value.status != MultiNoteStore.Status.DONE }
             .sortedWith(compareByDescending<MultiNoteStore.Entry<MultiNoteStore.Task>> {
@@ -51,20 +59,20 @@ internal object MultiNoteContextSelector {
         var request = Request(scope, state.version, emptyList(), emptyList())
         var context: Context? = null
         for (task in tasks) {
-            if (request.taskIds.size == MAX_PER_KIND) break
+            if (request.taskIds.size == maxTasks) break
             val proposed = request.copy(taskIds = request.taskIds + task.id)
-            val fit = select(proposed, snapshot) ?: continue
+            val fit = selectWithin(proposed, snapshot, maxNotes, maxTasks, maxBytes) ?: continue
             request = proposed
             context = fit
         }
         for (note in notes) {
-            if (request.noteIds.size == MAX_PER_KIND) break
+            if (request.noteIds.size == maxNotes) break
             val proposed = request.copy(noteIds = request.noteIds + note.id)
-            val fit = select(proposed, snapshot) ?: continue
+            val fit = selectWithin(proposed, snapshot, maxNotes, maxTasks, maxBytes) ?: continue
             request = proposed
             context = fit
         }
-        return AutomaticSelection(state.version, request.takeIf { context != null }, context)
+        return AutomaticSelection(state.version, request.takeIf { context != null }, context, expanded)
     }
 
     fun fromStore(store: MultiNoteStore, request: Request): Context? {
@@ -87,9 +95,13 @@ internal object MultiNoteContextSelector {
      * The exact preview text is returned next to its serialization. Any future
      * delivery must recheck scope/revision and obtain explicit consent for these excerpts.
      */
-    fun select(request: Request, snapshot: Snapshot): Context? {
+    fun select(request: Request, snapshot: Snapshot): Context? =
+        selectWithin(request, snapshot, MAX_PER_KIND, MAX_PER_KIND, MAX_PAYLOAD_BYTES)
+
+    private fun selectWithin(request: Request, snapshot: Snapshot, maxNotes: Int, maxTasks: Int,
+                             maxBytes: Int): Context? {
         val state = snapshot.state
-        if (!validRequest(request) || request.scope != snapshot.scope || request.version != state.version ||
+        if (!validRequest(request, maxNotes, maxTasks) || request.scope != snapshot.scope || request.version != state.version ||
             state.mode != MultiNoteStore.Mode.ENABLED) return null
         val notes = picked(state.notes, request.noteIds) { !it.archived } ?: return null
         val tasks = picked(state.tasks, request.taskIds) { !it.archived && it.status != MultiNoteStore.Status.DONE }
@@ -107,13 +119,13 @@ internal object MultiNoteContextSelector {
             TaskExcerpt(card.goal, card.progress, card.next)
         }
         val payload = encode(noteExcerpts, taskExcerpts)
-        if (payload.utf8Bytes() > MAX_PAYLOAD_BYTES) return null
+        if (payload.utf8Bytes() > maxBytes) return null
         return Context(state.version, noteExcerpts, taskExcerpts, payload)
     }
 
-    private fun validRequest(request: Request): Boolean {
+    private fun validRequest(request: Request, maxNotes: Int = MAX_PER_KIND, maxTasks: Int = MAX_PER_KIND): Boolean {
         if (!accountPattern.matches(request.scope.account) || request.version.revision < 0 ||
-            request.noteIds.size > MAX_PER_KIND || request.taskIds.size > MAX_PER_KIND) return false
+            request.noteIds.size > maxNotes || request.taskIds.size > maxTasks) return false
         val selected = request.noteIds + request.taskIds
         return selected.isNotEmpty() && selected.distinct().size == selected.size
     }

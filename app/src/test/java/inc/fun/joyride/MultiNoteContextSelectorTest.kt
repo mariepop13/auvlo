@@ -24,6 +24,30 @@ class MultiNoteContextSelectorTest {
         Selector.Request(scope, version, notes, tasks)
     private fun snapshot(state: State = this.state) = Selector.Snapshot(scope, state)
 
+    @Test fun expandedAutomaticRecallHonorsOwnConsentWithoutWideningManualSelection() {
+        val general = scope.copy(space = MultiNoteStore.GENERAL)
+        val notes = (1L..7L).map { id ->
+            note.copy(id = UUID(1, id), updated = id, value = note.value.copy(title = "Note $id"), automatic = true)
+        }
+        val tasks = (1L..5L).map { id ->
+            otherTask.copy(id = UUID(2, id), updated = id,
+                value = otherTask.value.copy(card = otherTask.value.card.copy(goal = "Goal $id")), automatic = true)
+        }
+        val data = state.copy(notes = notes, tasks = tasks, automaticMemory = true)
+        val old = requireNotNull(Selector.automaticSelection(Selector.Snapshot(general, data)))
+        assertFalse(old.expanded)
+        assertEquals(2, old.context!!.notes.size)
+        assertEquals(2, old.context.tasks.size)
+        val more = data.copy(expandedAutomaticMemory = true)
+        val expanded = requireNotNull(Selector.automaticSelection(Selector.Snapshot(general, more)))
+        assertTrue(expanded.expanded)
+        assertEquals(6, expanded.context!!.notes.size)
+        assertEquals(4, expanded.context.tasks.size)
+        assertTrue(expanded.context.serialized.toByteArray().size <= Selector.EXPANDED_PAYLOAD_BYTES)
+        assertNull(Selector.select(expanded.request!!, Selector.Snapshot(general, more)))
+        assertNull(Selector.automaticSelection(Selector.Snapshot(general, more.copy(automaticMemory = false))))
+    }
+
     @Test fun usesOnlyExplicitIdsAndPreservesTheirOrderWithoutInternalMetadata() {
         val req = request(tasks = listOf(otherTask.id, task.id))
         val context = Selector.select(req, snapshot())!!

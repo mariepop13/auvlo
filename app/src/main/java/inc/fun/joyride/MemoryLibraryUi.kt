@@ -58,11 +58,12 @@ internal class MemoryLibraryUi(
     private var archived = false
     private var dialog: Dialog? = null
     private var listScroller: ScrollView? = null
-    private enum class Page { LIBRARY, SETTINGS, EDITOR, SELECT, REVIEW }
+    private enum class Page { LIBRARY, SETTINGS, EDITOR, SELECT, REVIEW, SUGGESTIONS, ARCHIVE_REVIEW }
     private var currentPage = Page.LIBRARY
     private var libraryScrollY = 0
     private var settingsScrollY = 0
     private var selectorScrollY = 0
+    private var suggestionsScrollY = 0
     private val selectedNotes = LinkedHashSet<UUID>()
     private val selectedTasks = LinkedHashSet<UUID>()
     private val page = Color.rgb(17, 22, 28)
@@ -338,8 +339,9 @@ internal class MemoryLibraryUi(
         hideKeyboard()
         when (currentPage) {
             Page.EDITOR, Page.SETTINGS -> showLibrary(libraryScrollY)
-            Page.SELECT -> showSettings()
+            Page.SELECT, Page.SUGGESTIONS -> showSettings()
             Page.REVIEW -> showSelector()
+            Page.ARCHIVE_REVIEW -> showSuggestions(suggestionsScrollY)
             Page.LIBRARY -> dialog?.dismiss()
         }
     }
@@ -448,6 +450,8 @@ internal class MemoryLibraryUi(
             Page.EDITOR -> showLibrary(libraryScrollY)
             Page.LIBRARY -> refreshLibrary()
             Page.SELECT, Page.REVIEW -> showSettings()
+            Page.SUGGESTIONS -> showSuggestions(suggestionsScrollY)
+            Page.ARCHIVE_REVIEW -> showSuggestions(suggestionsScrollY)
         }
     }
 
@@ -645,6 +649,11 @@ internal class MemoryLibraryUi(
         panel.gap(12)
         panel.heading(R.string.memory_library_data_management)
         panel.text(label(R.string.memory_library_data_management_help), 13f)
+        panel.button(R.string.memory_manage_suggestions) {
+            settingsScrollY = listScroller?.scrollY ?: settingsScrollY
+            suggestionsScrollY = 0
+            showSuggestions()
+        }
         panel.button(R.string.memory_library_clear, destructive = true) {
             confirm(R.string.memory_library_clear, R.string.memory_library_clear_message) {
                 store()?.clear(state.version) == true
@@ -659,8 +668,31 @@ internal class MemoryLibraryUi(
 
     private fun renderAutomaticMemory(panel: LinearLayout, state: State) {
         val paused = state.mode == Mode.PAUSED
-        panel.addView(Switch(themed).apply {
-            setText(R.string.memory_automatic_title)
+        panel.memorySwitch(R.string.memory_automatic_title, state.automaticMemory,
+            canEnable = !paused, change = { enabled -> store()?.setAutomaticMemory(state.version, enabled) == true },
+            consent = R.string.memory_automatic_consent, confirmLabel = R.string.memory_automatic_enable)
+        val detail = when {
+            paused && state.automaticMemory -> R.string.memory_automatic_paused_on
+            paused -> R.string.memory_automatic_paused_off
+            state.automaticMemory && state.expandedAutomaticMemory -> R.string.memory_expanded_on
+            state.automaticMemory -> R.string.memory_automatic_on
+            else -> R.string.memory_automatic_off
+        }
+        panel.text(label(detail), 13f)
+        if (state.automaticMemory) {
+            panel.memorySwitch(R.string.memory_expanded_title, state.expandedAutomaticMemory,
+                canEnable = !paused, change = { enabled ->
+                    store()?.setExpandedAutomaticMemory(state.version, enabled) == true
+                }, consent = R.string.memory_expanded_consent, confirmLabel = R.string.memory_expanded_enable)
+            if (!paused) panel.text(label(if (state.expandedAutomaticMemory) R.string.memory_expanded_limits
+                else R.string.memory_expanded_default_limits), 13f)
+        }
+    }
+
+    private fun LinearLayout.memorySwitch(title: Int, checkedBefore: Boolean, canEnable: Boolean,
+        change: (Boolean) -> Boolean, consent: Int, confirmLabel: Int) {
+        addView(Switch(themed).apply {
+            setText(title)
             setTextColor(ink)
             textSize = 16f
             minHeight = dp(48)
@@ -672,35 +704,121 @@ internal class MemoryLibraryUi(
             val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
             thumbTintList = ColorStateList(states, intArrayOf(accent, subtle))
             trackTintList = ColorStateList(states, intArrayOf(Color.rgb(38, 119, 129), outline))
-            isChecked = state.automaticMemory
-            isEnabled = !paused || state.automaticMemory
+            isChecked = checkedBefore
+            isEnabled = canEnable || checkedBefore
             filterTouchesWhenObscured = true
             var resetting = false
             setOnCheckedChangeListener { _, checked ->
                 if (resetting) return@setOnCheckedChangeListener
                 resetting = true
-                isChecked = state.automaticMemory
+                isChecked = checkedBefore
                 resetting = false
                 if (!checked) {
-                    if (store()?.setAutomaticMemory(state.version, false) == true) refreshSettings() else failed()
-                } else if (!paused) {
-                    AlertDialog.Builder(themed).setTitle(R.string.memory_automatic_title)
-                        .setMessage(R.string.memory_automatic_consent)
+                    if (change(false)) refreshSettings() else failed()
+                } else if (canEnable) {
+                    AlertDialog.Builder(themed).setTitle(title)
+                        .setMessage(consent)
                         .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(R.string.memory_automatic_enable) { _, _ ->
-                            if (store()?.setAutomaticMemory(state.version, true) == true) refreshSettings() else failed()
+                        .setPositiveButton(confirmLabel) { _, _ ->
+                            if (change(true)) refreshSettings() else failed()
                         }
                         .show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
                 }
             }
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        val detail = when {
-            paused && state.automaticMemory -> R.string.memory_automatic_paused_on
-            paused -> R.string.memory_automatic_paused_off
-            state.automaticMemory -> R.string.memory_automatic_on
-            else -> R.string.memory_automatic_off
+    }
+
+    private fun showSuggestions(scrollY: Int = 0) {
+        val s = store() ?: run { dialog?.dismiss(); return }
+        val state = (s.read() as? Read.Loaded)?.state?.takeUnless { it.mode == Mode.DISABLED }
+            ?: return showSettings()
+        val suggestions = MultiNoteStore.managementSuggestions(state)
+        val panel = panel()
+        panel.text(label(R.string.memory_manage_suggestions_help), 14f)
+        if (suggestions.isEmpty()) {
+            panel.gap(16)
+            panel.text(label(R.string.memory_manage_empty), 16f, ink, bold = true)
+        } else {
+            panel.gap(8)
+            suggestions.forEach { suggestion ->
+                panel.card(suggestion.title, suggestion.preview, suggestionReason(suggestion),
+                    open = {
+                        suggestionsScrollY = listScroller?.scrollY ?: 0
+                        showArchiveReview(suggestion)
+                    })
+            }
         }
-        panel.text(label(detail), 13f)
+        screen(R.string.memory_manage_suggestions, panel, Page.SUGGESTIONS, scrollY = scrollY)
+    }
+
+    private fun suggestionReason(suggestion: ManagementSuggestion): String {
+        val reason = label(when (suggestion.reason) {
+            ManagementReason.DUPLICATE -> R.string.memory_manage_duplicate
+            ManagementReason.SIMILAR -> R.string.memory_manage_similar
+            ManagementReason.COMPLETED -> R.string.memory_manage_completed
+        })
+        return suggestion.relatedTitle?.let { activity.getString(R.string.memory_manage_related, reason, it) } ?: reason
+    }
+
+    private fun showArchiveReview(suggestion: ManagementSuggestion) {
+        val s = store() ?: run { dialog?.dismiss(); return }
+        val state = (s.read() as? Read.Loaded)?.state
+        if (state == null || state.version != suggestion.version ||
+            MultiNoteStore.managementSuggestions(state).none { it == suggestion }) {
+            Toast.makeText(activity, R.string.memory_manage_changed, Toast.LENGTH_LONG).show()
+            return showSuggestions(suggestionsScrollY)
+        }
+        val panel = panel()
+        panel.text(suggestionReason(suggestion))
+        panel.gap(12)
+        when (suggestion.kind) {
+            ManagementKind.NOTE -> {
+                val note = state.notes.singleOrNull { it.id == suggestion.id }?.value
+                    ?: return showSuggestions(suggestionsScrollY)
+                panel.text(note.title, 16f, ink, bold = true)
+                panel.gap(4)
+                panel.text(note.text, 15f, ink)
+                if (note.tags.isNotEmpty()) {
+                    panel.gap(8)
+                    panel.text(note.tags.joinToString(", "))
+                }
+            }
+            ManagementKind.TASK -> {
+                val task = state.tasks.singleOrNull { it.id == suggestion.id }?.value
+                    ?: return showSuggestions(suggestionsScrollY)
+                panel.heading(R.string.task_card_goal)
+                panel.text(task.card.goal, 15f, ink)
+                panel.gap(8)
+                panel.heading(R.string.task_card_progress)
+                panel.text(task.card.progress, 15f, ink)
+                panel.gap(8)
+                panel.heading(R.string.task_card_next)
+                panel.text(task.card.next, 15f, ink)
+            }
+        }
+        if (suggestion.relatedPreview != null) {
+            panel.gap(12)
+            panel.divider()
+            panel.gap(12)
+            panel.heading(R.string.memory_manage_compare)
+            suggestion.relatedTitle?.let { panel.text(it, 15f, ink, bold = true) }
+            panel.text(suggestion.relatedPreview, 14f, ink)
+        }
+        panel.gap(16)
+        panel.text(label(R.string.memory_manage_archive_help))
+        panel.gap(8)
+        panel.button(R.string.memory_manage_archive, primary = true) {
+            AlertDialog.Builder(themed).setTitle(R.string.memory_manage_archive)
+                .setMessage(R.string.memory_manage_archive_help)
+                .setNegativeButton(android.R.string.cancel, null)
+                .setPositiveButton(R.string.memory_manage_archive) { _, _ ->
+                    if (store()?.archiveSuggested(suggestion.version, suggestion.id) != true) {
+                        Toast.makeText(activity, R.string.memory_manage_changed, Toast.LENGTH_LONG).show()
+                    }
+                    showSuggestions(suggestionsScrollY)
+                }.show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+        }
+        screen(R.string.memory_manage_review, panel, Page.ARCHIVE_REVIEW)
     }
 
     private fun renderSessionMemory(panel: LinearLayout) {
@@ -723,8 +841,8 @@ internal class MemoryLibraryUi(
         listOfNotNull(status, label(R.string.memory_library_archived).takeIf { archived },
             label(R.string.memory_automatic_saved_by_joy).takeIf { automatic }).joinToString(" · ")
 
-    private fun LinearLayout.card(title: String, description: String, flags: String, pinned: Boolean,
-        open: () -> Unit, togglePin: () -> Unit) {
+    private fun LinearLayout.card(title: String, description: String, flags: String, pinned: Boolean = false,
+        open: () -> Unit, togglePin: (() -> Unit)? = null) {
         val row = LinearLayout(activity).apply { gravity = Gravity.CENTER_VERTICAL }
         row.addView(stack().apply {
             background = tap(radius = 0)
@@ -745,7 +863,7 @@ internal class MemoryLibraryUi(
             contentDescription = listOf(title, flags, description).filter(String::isNotEmpty).joinToString(", ")
             setOnClickListener { if (store() != null) open() else failed() }
         }, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        row.addView(ImageButton(themed).apply {
+        if (togglePin != null) row.addView(ImageButton(themed).apply {
             setImageResource(if (pinned) R.drawable.ic_memory_pin_filled else R.drawable.ic_memory_pin)
             imageTintList = ColorStateList.valueOf(if (pinned) accent else subtle)
             contentDescription = activity.getString(

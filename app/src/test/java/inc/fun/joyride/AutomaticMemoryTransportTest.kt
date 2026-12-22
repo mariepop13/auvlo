@@ -12,6 +12,22 @@ class AutomaticMemoryTransportTest {
     private val scope = MultiNoteContextSelector.Scope("test", MultiNoteStore.GENERAL)
     private val note = """JOY_MEMORY_V2 {"kind":"note","title":"Synthetic","text":"The checklist has three items."}"""
 
+    @Test fun onlyExpandedAutomaticConsentRaisesCaptureAttemptCapFromFourToTwelve() {
+        for (expanded in listOf(false, true)) {
+            val plan = MultiNoteContextSelector.AutomaticSelection(version, null, null, expanded)
+            val gate = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope, plan))
+            gate.acknowledge(true)
+            var saves = 0
+            repeat(13) { index ->
+                gate.capture(note.replace("three", index.toString()), true, index * 4_001L) { current, _ ->
+                    saves++
+                    MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.SAVED, current.copy(revision = current.revision + 1))
+                }
+            }
+            assertEquals(if (expanded) 12 else 4, saves)
+        }
+    }
+
     @Test fun automaticSuccessIsQuietButFailuresAndManualFeedbackStayVisible() {
         assertFalse(showMemoryStartupReceipt(automatic = true, received = true))
         assertTrue(showMemoryStartupReceipt(automatic = true, received = false))

@@ -96,4 +96,22 @@
     <string name="memory_automatic_saved_by_joy">Saved by Joy</string>
     <string name="memory_automatic_consent">Joy can save short notes and tasks from your voice conversations on this phone without asking about each one. In future voice sessions started from Joyride Home, the app can send ChatGPT excerpts from up to two Joy-saved notes and two open Joy-saved tasks. Notes and tasks you create yourself are not sent automatically. This does not store full transcripts. A manual selection takes priority for that session. Turn off automatic memory or pause the library to stop future automatic saving and sharing. This cannot take back text already sent.</string>
     <string name="memory_automatic_entry_saved">Memory saved on this phone.</string>
+    <string name="memory_expanded_title">Expanded automatic memory</string>
+    <string name="memory_expanded_enable">Enable expanded memory</string>
+    <string name="memory_expanded_consent">In voice sessions started from Joyride Home, Joy can send ChatGPT text from up to six Joy-saved notes and four open Joy-saved tasks instead of two of each. This also allows up to 12 automatic save attempts per session. Not every entry is sent or saved, and full transcripts are not stored. Your own notes and tasks are not sent automatically. Turn this off to return to the smaller limits.</string>
+    <string name="memory_expanded_on">On. Expanded limits apply to voice sessions started from Home.</string>
+    <string name="memory_expanded_limits">Up to six notes, four open tasks and 12 save attempts per session.</string>
+    <string name="memory_expanded_default_limits">Standard limit: up to two notes and two open tasks per session.</string>
+    <string name="memory_manage_suggestions">Review archive suggestions</string>
+    <string name="memory_manage_suggestions_help">Review similar or completed entries saved by Joy. Nothing is moved without your confirmation. Pinned entries and in-progress tasks are left alone.</string>
+    <string name="memory_manage_empty">No archive suggestions right now</string>
+    <string name="memory_manage_duplicate">Matches another entry</string>
+    <string name="memory_manage_similar">Similar to another entry</string>
+    <string name="memory_manage_completed">Completed task</string>
+    <string name="memory_manage_related">%1$s: %2$s</string>
+    <string name="memory_manage_compare">Compare with the other entry</string>
+    <string name="memory_manage_review">Review entry</string>
+    <string name="memory_manage_archive">Archive entry</string>
+    <string name="memory_manage_archive_help">This keeps the entry on your phone and removes it from automatic reuse. You can restore it from Archived. Archiving does not free storage.</string>
+    <string name="memory_manage_changed">This suggestion changed. Review the updated list.</string>
 </resources>

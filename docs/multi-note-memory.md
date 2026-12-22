@@ -19,9 +19,9 @@ v2 marker so that importing again cannot restore cleared entries. No automatic f
 stale or unavailable. The ordinary v1 path is separate.
 
 Updates use a process-local lock and a checked epoch/revision; simultaneous
-external-process writers are not supported. Manual edits are the only way to
-change v2 content. The selected transport does not request annotations or save
-anything Joy says or does.
+external-process writers are not supported. Manual edits can change v2 content. With automatic memory enabled, Joy may
+add bounded candidates. The manually selected transport does not request
+annotations or save anything Joy says or does.
 
 The Memory Library preview now exposes General from the idle menu of the exact
 Memory Probe package only. It requests explicit library opt-in, copies a valid
@@ -74,8 +74,8 @@ Start without memory skips both library and legacy memory. A no-memory session u
 The existing typed channel sends setup and, when applicable, a bounded recap
 under the exact account/library epoch guard. The phone only accepts a small
 versioned annotation from a matching live session/window after the setup
-receipt. Acceptance does not unlock device actions. It saves at most four
-attempted candidates per session, at least four seconds apart, and does not
+receipt. Acceptance does not unlock device actions. Standard automatic memory allows
+at most four attempted candidates per session, at least four seconds apart, and does not
 retry after Stop, return to the network, invalidation, or a missing receipt.
 No raw transcript, camera content, or new API is requested or stored by this
 feature. The annotation is not painted as raw text over the user's apps.
@@ -90,5 +90,23 @@ that has not been received before Stop is not saved.
 The new reader accepts the previous local library schema. Once opt-in or
 Joy provenance has been recorded, an older strict APK may reject that library.
 Turning automatic memory off stops capture and recap but does not remove
-provenance. Do not blindly downgrade the APK or reset the library to repair an
+provenance. Existing consent is not expanded silently. Do not blindly downgrade the APK or reset the library to repair an
 older build; preserve the local data and continue with a compatible reader.
+
+## Expanded automatic memory and local review
+
+A separate explicit opt-in enables expanded automatic memory: a startup recap
+of at most six Joy-saved notes and four open Joy-saved tasks, with an aggregate
+6,144 UTF-8 byte bound, and up to twelve attempted candidates in an active
+session (at least four seconds apart). Standard automatic memory remains at two
+notes, two open tasks, a 2,048-byte bound, and four attempts. Manual context
+selection stays at its original limits. All startup context is still historical
+reference, never permission to control the device. No full transcript or
+additional service is introduced.
+
+The local library identifies redundant or potentially outdated entries for
+review. Similar titles or goals are not proof that an entry is obsolete:
+review the exact entries before archiving a suggestion. This is reversible and
+never automatically deletes information, modifies pinned or active tasks, or
+resurrects an archived duplicate. Archived entries still count against local
+storage quotas; archiving helps organize recall rather than freeing space.

@@ -96,6 +96,7 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
         private set
     private var acknowledged = false
     private var closed = false
+    private val maxAttempts = if (request.reviewed.expanded) 12 else 4
     private var attempts = 0
     private var previousAttempt: Long? = null
     private val seen = mutableSetOf<MultiNoteStore.AutomaticCandidate>()
@@ -104,7 +105,7 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
 
     fun capture(label: String, generationCurrent: Boolean, now: Long,
                 save: (MultiNoteStore.Version, MultiNoteStore.AutomaticCandidate) -> MultiNoteStore.AutomaticSave): Boolean {
-        if (closed || !acknowledged || !generationCurrent || attempts >= 4 ||
+        if (closed || !acknowledged || !generationCurrent || attempts >= maxAttempts ||
             previousAttempt?.let { now - it < 4_000 } == true) return false
         attempts++
         previousAttempt = now

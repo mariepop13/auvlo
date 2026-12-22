@@ -51,6 +51,7 @@ class SkydiveForeground : android.app.Service() {
     @Volatile private var selectedMemory: SelectedMemoryTransport<MultiNoteContextSelector.Request>? = null
     internal var automaticMemoryRequired = false
         private set
+    internal val expandedAutomaticMemory get() = automaticCapture?.request?.reviewed?.expanded == true
     internal var suppressMemory = false
         private set
     @Volatile private var automaticMemory: SelectedMemoryTransport<AutomaticMemoryBroker.Request>? = null
