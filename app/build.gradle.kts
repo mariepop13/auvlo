@@ -42,6 +42,12 @@ android {
             if (releaseStore != null) signingConfig = signingConfigs.getByName("prototype")
         }
         debug { applicationIdSuffix = ".debug" }
+        create("memoryPreview") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".memorypreview"
+            isDebuggable = true
+            matchingFallbacks += "debug"
+        }
     }
 }
 

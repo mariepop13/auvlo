@@ -30,6 +30,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.skydive.MemoryProbeResume
+import inc.`fun`.joyride.skydive.TaskMemoryAccess
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
@@ -279,6 +281,11 @@ class MainActivity : ComponentActivity() {
             }
             return
         }
+        // Consent is local to the current sign-in; never carry it into a new login.
+        if (MemoryProbeResume.eligible(this) && (!TaskMemoryAccess.erase(this) || !MemoryProbeResume.setEnabled(this, false))) {
+            Toast.makeText(this, R.string.memory_probe_storage_error, Toast.LENGTH_LONG).show()
+            return
+        }
         signing = true
         signInError = null
         refresh()
@@ -424,6 +431,74 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun addMemoryProbeResumeOption(options: PopupMenu) {
+        if (!MemoryProbeResume.eligible(this)) return
+        val enabled = MemoryProbeResume.enabled(this)
+        fun change(value: Boolean) {
+            val saved = MemoryProbeResume.setEnabled(this, value)
+            val message = if (!saved) R.string.memory_probe_storage_error
+                else if (value) R.string.memory_probe_auto_enabled else R.string.memory_probe_auto_disabled
+            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        }
+        options.menu.add(if (enabled) R.string.memory_probe_auto_disable else R.string.memory_probe_auto_enable)
+            .setOnMenuItemClickListener {
+                if (enabled) change(false)
+                else AlertDialog.Builder(this).setTitle(R.string.memory_probe_auto_enable)
+                    .setMessage(R.string.memory_probe_auto_consent)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.memory_probe_auto_enable) { _, _ -> change(true) }
+                    .show()
+                true
+            }
+        if (enabled) {
+            val writing = MemoryProbeResume.writingEnabled(this)
+            fun changeWriting(value: Boolean) {
+                val saved = MemoryProbeResume.setWriting(this, value)
+                val message = if (!saved) R.string.memory_probe_storage_error
+                    else if (value) R.string.memory_probe_write_enabled else R.string.memory_probe_write_disabled
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            }
+            options.menu.add(if (writing) R.string.memory_probe_write_disable else R.string.memory_probe_write_enable)
+                .setOnMenuItemClickListener {
+                    if (writing) changeWriting(false)
+                    else AlertDialog.Builder(this).setTitle(R.string.memory_probe_write_enable)
+                        .setMessage(R.string.memory_probe_write_consent)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.memory_probe_write_enable) { _, _ -> changeWriting(true) }
+                        .show()
+                    true
+                }
+        }
+    }
+
+    private fun addTaskMemoryOptions(options: PopupMenu, session: SkydiveForeground?) {
+        if (!MemoryProbeResume.eligible(this)) return
+        val handle = TaskMemoryAccess.handle(this)
+        if (handle == null) {
+            if (session == null) options.menu.add(R.string.task_card_scope_missing).isEnabled = false
+            return
+        }
+        if (handle.store.state() == null && session?.taskMemorySessionEnabled != true) {
+            addMemoryProbeResumeOption(options)
+        }
+        TaskCardUi.addOptions(this, options, handle.store, session != null,
+            onInvalidate = { SkydiveForeground.active?.revokeTaskCardCapture() },
+            beforeEnable = { MemoryProbeResume.setEnabled(this, false) })
+        if (session?.taskControlsLocked == true) {
+            options.menu.add(R.string.task_card_unlock).apply {
+                isEnabled = session.canUnlockTaskControls
+                setOnMenuItemClickListener {
+                    AlertDialog.Builder(this@MainActivity).setTitle(R.string.task_card_unlock)
+                        .setMessage(R.string.task_card_unlock_message)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.task_card_unlock) { _, _ -> session.unlockTaskControls() }
+                        .show()
+                    true
+                }
+            }
+        }
+    }
+
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
@@ -434,10 +509,22 @@ class MainActivity : ComponentActivity() {
                 session.setMicrophoneMuted(!current)
                 true
             }
+            if (session.canSendMemoryProbe) {
+                options.menu.add(R.string.memory_probe_send).setOnMenuItemClickListener {
+                    AlertDialog.Builder(this).setTitle(R.string.memory_probe_send)
+                        .setMessage(R.string.memory_probe_confirmation)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.memory_probe_send) { _, _ -> session.sendMemoryProbe() }
+                        .show()
+                    true
+                }
+            }
+            addTaskMemoryOptions(options, session)
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
         }
+        addTaskMemoryOptions(options, null)
         if (!sessionNotificationsAvailable()) {
             options.menu.add(R.string.enable_session_notifications).setOnMenuItemClickListener {
                 enableSessionNotifications()
@@ -466,6 +553,13 @@ class MainActivity : ComponentActivity() {
         options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
             accessDenied = false
             awaitingLogin = false
+            if (MemoryProbeResume.eligible(this)) {
+                val erased = TaskMemoryAccess.erase(this)
+                val fixtureErased = MemoryProbeResume.setEnabled(this, false)
+                if (!erased || !fixtureErased) {
+                    Toast.makeText(this, R.string.memory_probe_storage_error, Toast.LENGTH_LONG).show()
+                }
+            }
             login.signOut()
             setup.edit().remove("finished").apply()
             message = ""

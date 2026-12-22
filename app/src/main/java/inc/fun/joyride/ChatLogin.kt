@@ -29,6 +29,16 @@ class ChatLogin(context: Context) {
     private val alias = "joyride.login"
     val signedIn get() = store.contains("session")
 
+    // Local-only workspace binding for the preview; never persist or expose the bearer.
+    internal fun taskMemoryScope(): String? {
+        if (!signedIn) return null
+        return runCatching {
+            val account = ChatCredentials.stored(readSession()).accountId ?: return@runCatching null
+            MessageDigest.getInstance("SHA-256").digest(("joyride-task-card-v1:" + account).toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 0xff) }
+        }.getOrNull()
+    }
+
     private fun key(): Key {
         val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         return keys.getKey(alias, null) ?: KeyGenerator.getInstance("AES", "AndroidKeyStore").run {

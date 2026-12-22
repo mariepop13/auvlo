@@ -42,6 +42,54 @@ class SkydiveForeground : android.app.Service() {
     private var sessionReady = false
     private var lastIndicators: String? = null
     internal val muted get() = microphone?.muted
+    internal val isMemoryProbePackage get() = MemoryProbeResume.eligible(this)
+    private var memoryProbeAttempt = MemoryProbeAttempt()
+    private var memoryProbeCapture = MemoryProbeCapture()
+    private var memoryProbePending = false
+    private var taskMemoryHandle: TaskMemoryAccess.Handle? = null
+    private var taskMemoryConfigured = false
+    internal var taskMemorySessionEnabled = false
+        private set
+    private var taskMemorySession = TaskMemorySession(false)
+    internal val taskControlsLocked get() = taskMemorySession.controlsLocked
+    internal val canUnlockTaskControls get() = active === this && sessionReady && taskMemorySession.canUnlock
+    internal val canSendMemoryProbe get() =
+        !taskMemoryConfigured && memoryProbeAttempt.canSend(isMemoryProbePackage, active === this, sessionReady, microphone != null)
+
+    internal fun sendMemoryProbe(note: String = MemoryProbeNote.NOTE) {
+        if (taskMemoryConfigured || !MemoryProbeNote.isSafe(note)) return
+        val posted = memoryProbeAttempt.send(isMemoryProbePackage, active === this, sessionReady,
+            microphone != null) { peer?.sendMemoryProbe(note) == true } ?: return
+        memoryProbePending = posted
+        if (!memoryProbePending) Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+    }
+
+    private fun sendTaskCard(card: TaskCard?) {
+        val posted = memoryProbeAttempt.send(isMemoryProbePackage, active === this, sessionReady,
+            microphone != null) { peer?.sendTaskCard(card) == true } ?: return
+        memoryProbePending = posted
+        if (!posted) Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+    }
+
+    internal fun revokeTaskCardCapture() {
+        taskMemorySession.revokeCapture()
+    }
+
+    internal fun unlockTaskControls() {
+        if (active === this && sessionReady && taskMemorySession.unlock()) {
+            // Discard all earlier command generations and pictures before allowing new actions.
+            interruptInput()
+            publishIndicators()
+        }
+    }
+
+    internal fun onMemoryProbeResult(received: Boolean) {
+        if (active !== this || !memoryProbePending) return
+        memoryProbePending = false
+        if (taskMemorySessionEnabled) taskMemorySession.acknowledge(received)
+        Toast.makeText(this, if (received) R.string.memory_probe_received else R.string.memory_probe_unconfirmed,
+            Toast.LENGTH_LONG).show()
+    }
     private var target: SkydiveWindows.Target? = null
     private var serial = 0L
     private var w = 0
@@ -65,6 +113,14 @@ class SkydiveForeground : android.app.Service() {
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
         sessionReady = false
+        memoryProbeAttempt = MemoryProbeAttempt()
+        memoryProbeCapture = MemoryProbeCapture()
+        memoryProbePending = false
+        taskMemoryHandle = if (task.isEmpty()) TaskMemoryAccess.handle(this) else null
+        val cardState = taskMemoryHandle?.store?.state()
+        taskMemoryConfigured = cardState != null
+        taskMemorySessionEnabled = cardState?.mode == TaskCardMode.ENABLED
+        taskMemorySession = TaskMemorySession(taskMemorySessionEnabled)
         ax = access
         ax.dismissEndAlert()
         val manager = getSystemService(NotificationManager::class.java)!!
@@ -103,6 +159,17 @@ class SkydiveForeground : android.app.Service() {
         sessionReady = true
         if (voice) microphone?.connect()
         publishIndicators()
+        // New user-started voice session only. Duplicate readiness or a missing receipt never retries.
+        if (voice && taskMemorySessionEnabled) {
+            val actual = TaskMemoryAccess.handle(this)
+            val state = actual?.store?.state()
+            if (actual != null && actual.scope == taskMemoryHandle?.scope && state?.mode == TaskCardMode.ENABLED) {
+                sendTaskCard(state.card)
+            } else {
+                revokeTaskCardCapture()
+                Toast.makeText(this, R.string.task_card_failed, Toast.LENGTH_LONG).show()
+            }
+        } else if (voice && !taskMemoryConfigured) MemoryProbeResume.savedNote(this)?.let { sendMemoryProbe(it) }
         observe()
         Log.i("Joyride", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
@@ -121,7 +188,8 @@ class SkydiveForeground : android.app.Service() {
             SessionMicrophone.Indicator.MUTING -> R.string.mic_muting
             SessionMicrophone.Indicator.MUTED -> R.string.microphone_muted
         }
-        return getString(R.string.live_session_status, getString(connection), getString(mic))
+        val status = getString(R.string.live_session_status, getString(connection), getString(mic))
+        return if (taskControlsLocked) status + " · " + getString(R.string.task_card_locked) else status
     }
 
     private fun sessionNotification(status: String): Notification {
@@ -201,12 +269,36 @@ class SkydiveForeground : android.app.Service() {
         return true
     }
 
+    private fun captureProbeAnnotation(text: String, shown: Boolean) {
+        if (!isMemoryProbePackage || !shown || !sessionReady || microphone == null) return
+        if (taskMemoryConfigured) {
+            if (!taskMemorySessionEnabled || TaskCardStore.parseAnnotation(text) == null) return
+            runCatching {
+                val handle = taskMemoryHandle ?: return@runCatching
+                val saved = taskMemorySession.capture(text, shown, handle.store.state(),
+                    SystemClock.elapsedRealtime()) { handle.store.saveAnnotation(it) }
+                if (saved != null) Toast.makeText(this,
+                    if (saved) R.string.task_card_saved else R.string.task_card_failed, Toast.LENGTH_LONG).show()
+            }
+            return
+        }
+        if (MemoryProbeNote.fromLabel(text) == null) return
+        runCatching {
+            val saved = memoryProbeCapture.capture(true, active === this, sessionReady, true, shown,
+                MemoryProbeResume.writingEnabled(this), text) { MemoryProbeResume.saveLabel(this, it) }
+            if (saved != null) Toast.makeText(this,
+                if (saved) R.string.memory_probe_write_saved else R.string.memory_probe_storage_error,
+                Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {
         if (active !== this) return done(false)
         if (method == "drag" && p.optString("phase") == "cancel") {
             gesture?.cancel(p.optLong("gesture_id", -1))
             return done(true)
         }
+        if (!taskMemorySession.mayDispatch(method)) return done(false)
         observe()
         val window = target ?: return done(false)
         if (p.optLong("input_window", -1) != generation || w == 0) return done(false)
@@ -214,8 +306,20 @@ class SkydiveForeground : android.app.Service() {
         if (method == "press_key" || method == "type_text") controls?.dismissGreeting()
         try {
             when (method) {
-                "skydive_label" -> done(controls?.announce(p.getString("text")) == true)
-                "skydive_ink" -> done(controls?.draw(p, w, h) == true)
+                "skydive_label" -> {
+                    val label = p.getString("text")
+                    val shown = controls?.announce(label) == true
+                    captureProbeAnnotation(label, shown)
+                    done(shown)
+                }
+                "skydive_ink" -> {
+                    val shown = controls?.draw(p, w, h) == true
+                    // Only completed text annotations, never pen marks, clears, or keyboard input.
+                    if (!p.optBoolean("clear")) (p.opt("text") as? String)?.let {
+                        captureProbeAnnotation(it, shown)
+                    }
+                    done(shown)
+                }
                 "type_text" -> done(SkydiveEditor.apply(ax, window, p, p.getString("text")))
                 "press_key" -> done(when (p.getString("key").lowercase()) {
                     "back","esc","escape","browser_back","browserback","alt+left" ->
@@ -236,6 +340,10 @@ class SkydiveForeground : android.app.Service() {
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
         current.value = null
+        if (memoryProbePending) {
+            memoryProbePending = false
+            Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+        }
         ax.clearBinding()
         generation = -1
         main.removeCallbacksAndMessages(null)

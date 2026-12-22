@@ -47,6 +47,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private val login = ChatLogin(owner)
     private val voice = task.isEmpty()
     private val ink = true
+    private val memoryProbe = voice && owner.isMemoryProbePackage
+    private val taskCard = memoryProbe && owner.taskMemorySessionEnabled
     private var egl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
@@ -67,7 +69,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             SkydiveCalls.Outcome.ACCESS_DENIED -> finish("Skydive access denied", denied = true)
             SkydiveCalls.Outcome.LIMITED -> finish(USAGE_LIMIT_MESSAGE)
         }
-    }, owner::dispatch)
+    }, if (memoryProbe) owner::onMemoryProbeResult else null, owner::dispatch)
     private fun finish(reason: String?, denied: Boolean = false) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied) }
     }
@@ -80,6 +82,20 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     }
 
     fun interrupt() = calls.post("interrupt")
+
+    fun sendMemoryProbe(note: String): Boolean {
+        if (!memoryProbe || taskCard || !live || closed || !MemoryProbeNote.isSafe(note)) return false
+        calls.post("memory-probe", note)
+        return true
+    }
+
+    fun sendTaskCard(card: TaskCard?): Boolean {
+        if (!taskCard || !live || closed || (card != null && !TaskCardStore.valid(card))) return false
+        val value = JSONObject()
+        if (card != null) value.put("goal", card.goal).put("progress", card.progress).put("next", card.next)
+        calls.post("memory-card", value)
+        return true
+    }
 
     fun setRecording(enabled: Boolean, applied: () -> Unit) {
         scope.launch {
@@ -179,7 +195,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 }
                 if (closed) return@launch
                 stage = "Answer"
-                calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink))
+                calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink)
+                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true) })
                 Description().also { peer.setRemoteDescription(it,
                     SessionDescription(SessionDescription.Type.ANSWER, answer.sdp())) }.await()
             } catch (e: SkydiveSignaling.Status) {
