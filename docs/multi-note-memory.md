@@ -33,3 +33,19 @@ put methods are for manual edits and must not be called by capture code. Recall
 returns records, not a transport payload: a future sender must separately
 limit serialized UTF-8 bytes, disclose what will leave the device, and must not
 resume the legacy reader if v2 starts failing.
+
+The Memory Library preview now exposes General from the idle menu of the exact
+Memory Probe package only. It requests explicit library opt-in, copies a valid
+existing card once, and clearly distinguishes local library edits from the
+original card still used by Joy. General is the sole accessible v2 space; its
+data and temporary writes are removed for the verified outgoing account on
+explicit account change or sign-out. Both original and synthetic memories still
+follow their existing sign-out cleanup. Clear library affects only v2, retaining
+its empty marker and leaving the original card intact. No session is wired to v2.
+
+Every dialog rechecks the idle session state and account scope before reading
+or changing the library. Account cleanup records a scoped pending marker until
+both memory versions are cleared; a failed cleanup blocks library access for that
+account while the marker remains. A failed marker write blocks access in the
+current process; persistent recovery cannot be guaranteed if storage itself is
+unwritable. Sign-out still clears the login even if local cleanup reports failure.

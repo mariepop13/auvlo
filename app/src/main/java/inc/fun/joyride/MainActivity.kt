@@ -21,6 +21,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.view.*
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
 import android.view.animation.DecelerateInterpolator
 import android.widget.*
 import android.window.OnBackInvokedCallback
@@ -33,6 +34,7 @@ import inc.`fun`.joyride.art.*
 import inc.`fun`.joyride.skydive.DiscreetCursorIdle
 import inc.`fun`.joyride.skydive.MemoryProbeResume
 import inc.`fun`.joyride.skydive.TaskMemoryAccess
+import inc.`fun`.joyride.skydive.MultiNoteStore
 import inc.`fun`.joyride.skydive.SkydiveForeground
 import inc.`fun`.joyride.skydive.SkydiveWindows
 import kotlinx.coroutines.*
@@ -48,7 +50,7 @@ class MainActivity : ComponentActivity() {
     }
     private val notificationsPermission =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> refresh() }
-    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME }
+    private enum class Page { WELCOME, SIGN_IN, ACCESS, HOME, SETTINGS, DEVELOPER_OPTIONS }
     private val login by lazy { ChatLogin(applicationContext) }
     private val setup by lazy { getSharedPreferences("setup", MODE_PRIVATE) }
     private val live get() = SkydiveForeground.active != null
@@ -140,7 +142,10 @@ class MainActivity : ComponentActivity() {
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoice()
-            }, ::options) { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) }
+            }, ::options, { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) },
+                openMemory = if (MemoryProbeResume.eligible(this)) ::openMemoryLibrary else null,
+                openSettings = if (MemoryProbeResume.eligible(this)) ::openPreviewSettings else null)
+            Page.SETTINGS, Page.DEVELOPER_OPTIONS -> previewSettings(next)
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
@@ -153,13 +158,15 @@ class MainActivity : ComponentActivity() {
         }
         container.scrollTo(0, 0)
         onBackInvokedDispatcher.unregisterOnBackInvokedCallback(back)
-        if (next == Page.SIGN_IN || next == Page.ACCESS)
+        if (next == Page.SIGN_IN || next == Page.ACCESS || next.isPreviewSettings())
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
         refresh()
     }
 
     private fun goBack() {
         when (page) {
+            Page.SETTINGS -> show(Page.HOME)
+            Page.DEVELOPER_OPTIONS -> show(Page.SETTINGS)
             Page.SIGN_IN -> { unwrapped = true; show(Page.WELCOME) }
             Page.ACCESS -> {
                 if (accessStep != AccessStep.INTRO && controlsEnabled) return finishSetup()
@@ -177,6 +184,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refresh() {
+        if (page.isPreviewSettings() && !canUsePreviewNavigation()) return show(Page.HOME)
         if (page == Page.HOME && denialPending && !live) {
             denialPending = false
             accessDenied = true
@@ -241,7 +249,8 @@ class MainActivity : ComponentActivity() {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
                 val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
-                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null)
+                view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null,
+                    showNavigation = canUsePreviewNavigation())
             }
         }
     }
@@ -283,8 +292,9 @@ class MainActivity : ComponentActivity() {
             return
         }
         // Consent is local to the current sign-in; never carry it into a new login.
-        if (MemoryProbeResume.eligible(this) && (!TaskMemoryAccess.erase(this) || !MemoryProbeResume.setEnabled(this, false))) {
-            Toast.makeText(this, R.string.memory_probe_storage_error, Toast.LENGTH_LONG).show()
+        if (MemoryProbeResume.eligible(this) && !eraseLocalMemoryForAccountChange()) {
+            awaitingLogin = false
+            Toast.makeText(this, R.string.memory_library_wipe_error, Toast.LENGTH_LONG).show()
             return
         }
         signing = true
@@ -433,43 +443,43 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addMemoryProbeResumeOption(options: PopupMenu) {
+        addMemoryProbeActions { label, run ->
+            options.menu.add(label).setOnMenuItemClickListener { run(); true }
+        }
+    }
+
+    private fun addMemoryProbeActions(
+        canUse: () -> Boolean = { true },
+        afterChange: () -> Unit = {},
+        add: (Int, () -> Unit) -> Unit,
+    ) {
         if (!MemoryProbeResume.eligible(this)) return
         val enabled = MemoryProbeResume.enabled(this)
-        fun change(value: Boolean) {
-            val saved = MemoryProbeResume.setEnabled(this, value)
-            val message = if (!saved) R.string.memory_probe_storage_error
-                else if (value) R.string.memory_probe_auto_enabled else R.string.memory_probe_auto_disabled
-            Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        fun change(value: Boolean, writing: Boolean) {
+            if (!canUse()) return
+            val saved = if (writing) MemoryProbeResume.setWriting(this, value)
+                else MemoryProbeResume.setEnabled(this, value)
+            val resultMessage = if (!saved) R.string.memory_probe_storage_error
+                else if (writing) {
+                    if (value) R.string.memory_probe_write_enabled else R.string.memory_probe_write_disabled
+                } else if (value) R.string.memory_probe_auto_enabled else R.string.memory_probe_auto_disabled
+            Toast.makeText(this, resultMessage, Toast.LENGTH_LONG).show()
+            if (saved) afterChange()
         }
-        options.menu.add(if (enabled) R.string.memory_probe_auto_disable else R.string.memory_probe_auto_enable)
-            .setOnMenuItemClickListener {
-                if (enabled) change(false)
-                else AlertDialog.Builder(this).setTitle(R.string.memory_probe_auto_enable)
-                    .setMessage(R.string.memory_probe_auto_consent)
+        fun action(current: Boolean, enable: Int, disable: Int, consent: Int, writing: Boolean) {
+            add(if (current) disable else enable) {
+                if (!canUse()) return@add
+                if (current) change(false, writing)
+                else AlertDialog.Builder(this).setTitle(enable).setMessage(consent)
                     .setNegativeButton(android.R.string.cancel, null)
-                    .setPositiveButton(R.string.memory_probe_auto_enable) { _, _ -> change(true) }
-                    .show()
-                true
+                    .setPositiveButton(enable) { _, _ -> change(true, writing) }.show()
             }
-        if (enabled) {
-            val writing = MemoryProbeResume.writingEnabled(this)
-            fun changeWriting(value: Boolean) {
-                val saved = MemoryProbeResume.setWriting(this, value)
-                val message = if (!saved) R.string.memory_probe_storage_error
-                    else if (value) R.string.memory_probe_write_enabled else R.string.memory_probe_write_disabled
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-            }
-            options.menu.add(if (writing) R.string.memory_probe_write_disable else R.string.memory_probe_write_enable)
-                .setOnMenuItemClickListener {
-                    if (writing) changeWriting(false)
-                    else AlertDialog.Builder(this).setTitle(R.string.memory_probe_write_enable)
-                        .setMessage(R.string.memory_probe_write_consent)
-                        .setNegativeButton(android.R.string.cancel, null)
-                        .setPositiveButton(R.string.memory_probe_write_enable) { _, _ -> changeWriting(true) }
-                        .show()
-                    true
-                }
         }
+        action(enabled, R.string.memory_probe_auto_enable, R.string.memory_probe_auto_disable,
+            R.string.memory_probe_auto_consent, false)
+        if (enabled) action(MemoryProbeResume.writingEnabled(this),
+            R.string.memory_probe_write_enable, R.string.memory_probe_write_disable,
+            R.string.memory_probe_write_consent, true)
     }
 
     private fun addTaskMemoryOptions(options: PopupMenu, session: SkydiveForeground?) {
@@ -505,10 +515,13 @@ class MainActivity : ComponentActivity() {
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
         val session = SkydiveForeground.active
         if (session != null) {
-            val current = session.muted ?: return
-            options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
-                session.setMicrophoneMuted(!current)
-                true
+            val current = session.muted
+            if (current == null && !MemoryProbeResume.eligible(this)) return
+            if (current != null) {
+                options.menu.add(if (current) R.string.unmute_microphone else R.string.mute_microphone).setOnMenuItemClickListener {
+                    if (SkydiveForeground.active === session) session.setMicrophoneMuted(!current)
+                    true
+                }
             }
             if (session.canSendMemoryProbe) {
                 options.menu.add(R.string.memory_probe_send).setOnMenuItemClickListener {
@@ -526,7 +539,7 @@ class MainActivity : ComponentActivity() {
             return options.show()
         }
         addTaskMemoryOptions(options, null)
-        options.menu.add(R.string.discreet_cursor).apply {
+        if (!MemoryProbeResume.eligible(this)) options.menu.add(R.string.discreet_cursor).apply {
             isCheckable = true
             isChecked = setup.getBoolean(DiscreetCursorIdle.PREF_KEY, false)
             setOnMenuItemClickListener {
@@ -557,29 +570,257 @@ class MainActivity : ComponentActivity() {
             }
         }
         if (!accessDenied) options.menu.add(R.string.switch_account).setOnMenuItemClickListener {
-            signIn()
+            if (MemoryProbeResume.eligible(this)) confirmPreviewAccountSwitch(Page.HOME) else signIn()
             true
         }
         options.menu.add(R.string.sign_out).setOnMenuItemClickListener {
-            accessDenied = false
-            awaitingLogin = false
-            if (MemoryProbeResume.eligible(this)) {
-                val erased = TaskMemoryAccess.erase(this)
-                val fixtureErased = MemoryProbeResume.setEnabled(this, false)
-                if (!erased || !fixtureErased) {
-                    Toast.makeText(this, R.string.memory_probe_storage_error, Toast.LENGTH_LONG).show()
-                }
-            }
-            login.signOut()
-            setup.edit().remove("finished").apply()
-            message = ""
-            show(Page.SIGN_IN)
+            signOutFromHome()
             true
         }
         options.setOnDismissListener { popup = null }
         popup = options
         options.show()
     }
+
+    private fun signOutFromHome() {
+        accessDenied = false
+        awaitingLogin = false
+        if (MemoryProbeResume.eligible(this) && !eraseLocalMemoryForAccountChange()) {
+            Toast.makeText(this, R.string.memory_library_wipe_error, Toast.LENGTH_LONG).show()
+        }
+        login.signOut()
+        setup.edit().remove("finished").apply()
+        message = ""
+        show(Page.SIGN_IN)
+    }
+
+    private fun canUsePreviewNavigation(): Boolean =
+        MemoryProbeResume.eligible(this) && login.signedIn && !accessDenied && !awaitingLogin &&
+            !live && !pendingStart && !signing
+
+    private fun openMemoryLibrary() {
+        if (!canUseMemoryLibrary()) return
+        if (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) == null) {
+            Toast.makeText(this, R.string.task_card_scope_missing, Toast.LENGTH_LONG).show()
+            return
+        }
+        MemoryLibraryUi(this, ::canUseMemoryLibrary, sessionActions = ::addLibrarySessionMemory).show()
+    }
+
+    private fun addLibrarySessionMemory(add: (Int, () -> Unit) -> Unit, afterChange: () -> Unit) {
+        if (!canUseMemoryLibrary()) return
+        val task = TaskMemoryAccess.handle(this) ?: return
+        val originalScope = task.scope
+        TaskCardUi.addActions(this, task.store, active = false,
+            onInvalidate = { SkydiveForeground.active?.revokeTaskCardCapture() },
+            beforeEnable = { MemoryProbeResume.setEnabled(this, false) },
+            canUse = { canUseMemoryLibrary() && TaskMemoryAccess.handle(this)?.scope == originalScope },
+            afterChange = afterChange, add = add)
+    }
+
+    private fun confirmPreviewAccountSwitch(source: Page) {
+        fun allowed() = page == source && when (source) {
+            Page.SETTINGS -> canUsePreviewNavigation()
+            Page.HOME -> MemoryProbeResume.eligible(this) && login.signedIn && !accessDenied &&
+                !awaitingLogin && !live && !pendingStart && !signing
+            else -> false
+        }
+        if (!allowed()) return
+        val scope = login.taskMemoryScope()
+        AlertDialog.Builder(this).setTitle(R.string.switch_account)
+            .setMessage(R.string.memory_nav_switch_warning)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.memory_nav_switch_confirm) { _, _ ->
+                if (allowed() && login.taskMemoryScope() == scope) {
+                    show(Page.HOME)
+                    if (page == Page.HOME) signIn()
+                }
+            }.show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+    }
+
+    private fun openPreviewSettings() {
+        if (page == Page.HOME && canUsePreviewNavigation()) show(Page.SETTINGS)
+    }
+
+    private fun Page.isPreviewSettings() = this == Page.SETTINGS || this == Page.DEVELOPER_OPTIONS
+
+    private fun previewSettings(destination: Page) = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        val developer = destination == Page.DEVELOPER_OPTIONS
+        val base = 0xff11161c.toInt()
+        val ink = 0xfff2f5f7.toInt()
+        val secondary = 0xffaab6c1.toInt()
+        val accent = 0xff62dbeb.toInt()
+        val outline = 0xff2a343e.toInt()
+        val danger = 0xfff6aba5.toInt()
+        val canUse = { page == destination && canUsePreviewNavigation() }
+        setBackgroundColor(base)
+        val body = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            val margin = maxOf(16, (resources.configuration.screenWidthDp - 520) / 2)
+            setPadding(dp(margin), dp(4), dp(margin), dp(16))
+        }
+        fun ripple() = android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x2662dbeb),
+            android.graphics.drawable.StateListDrawable().apply {
+                addState(intArrayOf(android.R.attr.state_focused),
+                    android.graphics.drawable.ColorDrawable(0xff182029.toInt()))
+                addState(intArrayOf(), android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            },
+            android.graphics.drawable.ColorDrawable(Color.WHITE),
+        )
+        fun glyph(id: Int, tint: Int = secondary) = getDrawable(id)?.mutate()?.apply {
+            setTint(tint)
+            setBounds(0, 0, dp(20), dp(20))
+        }
+        fun caption(label: Int) {
+            body.addView(TextView(this@MainActivity).apply {
+                setText(label)
+                textSize = 13f
+                setTextColor(secondary)
+                isAccessibilityHeading = true
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 500, false)
+                setPadding(dp(4), dp(12), dp(4), dp(2))
+            }, MATCH_PARENT, WRAP_CONTENT)
+        }
+        fun note(label: Int) {
+            body.addView(TextView(this@MainActivity).apply {
+                setText(label)
+                textSize = 13f
+                setTextColor(secondary)
+                setPadding(dp(4), 0, dp(4), dp(4))
+            }, MATCH_PARENT, WRAP_CONTENT)
+        }
+        fun row(label: Int, icon: Int, navigates: Boolean = false, destructive: Boolean = false,
+            action: () -> Unit) {
+            body.addView(Button(this@MainActivity).apply {
+                setText(label)
+                textSize = 16f
+                typeface = android.graphics.Typeface.DEFAULT
+                isAllCaps = false
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setTextColor(if (destructive) danger else ink)
+                setPadding(dp(4), dp(5), dp(4), dp(5))
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                stateListAnimator = null
+                background = ripple()
+                compoundDrawablePadding = dp(12)
+                setCompoundDrawablesRelative(glyph(icon, if (destructive) danger else secondary), null,
+                    if (navigates) glyph(R.drawable.ic_preview_settings_next) else null, null)
+                filterTouchesWhenObscured = true
+                setOnClickListener { if (canUse()) action() }
+            }, MATCH_PARENT, WRAP_CONTENT)
+        }
+        addView(LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dp(56)
+            setPadding(dp(4), 0, dp(8), 0)
+            addView(ImageButton(this@MainActivity).apply {
+                setImageResource(R.drawable.ic_memory_library_back)
+                setColorFilter(ink)
+                background = ripple()
+                contentDescription = getString(if (developer) R.string.memory_nav_back_to_settings
+                    else R.string.memory_nav_home)
+                filterTouchesWhenObscured = true
+                setOnClickListener { if (canUse()) goBack() }
+            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            addView(TextView(this@MainActivity).apply {
+                setText(if (developer) R.string.memory_nav_developer else R.string.memory_nav_settings)
+                textSize = 22f
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, 600, false)
+                setTextColor(ink)
+                isAccessibilityHeading = true
+                setPadding(dp(4), dp(4), 0, dp(4))
+            }, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
+        }, MATCH_PARENT, WRAP_CONTENT)
+        addView(View(this@MainActivity).apply { setBackgroundColor(outline) }, MATCH_PARENT, dp(1))
+        addView(body, MATCH_PARENT, WRAP_CONTENT)
+
+        if (developer) {
+            val task = TaskMemoryAccess.handle(this@MainActivity)
+            val sameScope = {
+                canUse() && task != null && TaskMemoryAccess.handle(this@MainActivity)?.scope == task.scope
+            }
+            fun refreshRows() {
+                if (!canUse()) return
+                val scrollY = container.scrollY
+                show(destination, rebuild = true)
+                container.post { if (canUse()) container.scrollTo(0, scrollY) }
+            }
+            if (task != null && task.store.state() == null) {
+                caption(R.string.memory_nav_experiments)
+                addMemoryProbeActions(canUse = sameScope, afterChange = ::refreshRows) { label, run ->
+                    row(label, R.drawable.ic_preview_settings_developer) { run() }
+                }
+            }
+            caption(R.string.memory_nav_setup)
+            row(R.string.replay_setup, R.drawable.ic_preview_settings_replay, navigates = true) {
+                unwrapped = false
+                show(Page.WELCOME)
+            }
+        } else {
+            caption(R.string.memory_nav_session)
+            body.addView(Switch(this@MainActivity).apply {
+                setText(R.string.discreet_cursor)
+                textSize = 16f
+                setTextColor(ink)
+                val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+                thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, secondary))
+                trackTintList = android.content.res.ColorStateList(states,
+                    intArrayOf(0xff267781.toInt(), outline))
+                compoundDrawablePadding = dp(12)
+                setCompoundDrawablesRelative(glyph(R.drawable.ic_preview_settings_cursor), null, null, null)
+                background = ripple()
+                isChecked = setup.getBoolean(DiscreetCursorIdle.PREF_KEY, false)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                filterTouchesWhenObscured = true
+                gravity = Gravity.START or Gravity.CENTER_VERTICAL
+                setPadding(dp(4), dp(5), dp(4), dp(5))
+                setOnCheckedChangeListener { _, checked ->
+                    if (canUse()) setup.edit().putBoolean(DiscreetCursorIdle.PREF_KEY, checked).apply()
+                }
+            }, MATCH_PARENT, WRAP_CONTENT)
+            caption(R.string.memory_nav_quick_access)
+            row(R.string.memory_nav_add_widget, R.drawable.ic_preview_settings_widget) { addWidget() }
+            row(R.string.memory_nav_add_tile, R.drawable.ic_preview_settings_tile) { addTile() }
+            caption(R.string.memory_nav_notifications)
+            row(R.string.memory_nav_notification_settings, R.drawable.ic_preview_settings_bell,
+                navigates = true) { enableSessionNotifications() }
+            caption(R.string.memory_nav_account)
+            row(R.string.switch_account, R.drawable.ic_preview_settings_account, navigates = true) {
+                confirmPreviewAccountSwitch(Page.SETTINGS)
+            }
+            if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
+                caption(R.string.memory_nav_advanced)
+                row(R.string.memory_nav_developer, R.drawable.ic_preview_settings_developer, navigates = true) {
+                    show(Page.DEVELOPER_OPTIONS)
+                }
+            }
+            caption(R.string.memory_nav_sign_out_category)
+            row(R.string.sign_out, R.drawable.ic_preview_settings_exit, destructive = true) {
+                AlertDialog.Builder(this@MainActivity).setTitle(R.string.sign_out)
+                    .setMessage(R.string.memory_nav_sign_out_warning)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.sign_out) { _, _ ->
+                        if (canUse()) signOutFromHome()
+                    }.show()
+            }
+            note(R.string.memory_nav_sign_out_warning)
+        }
+    }
+
+    private fun eraseLocalMemoryForAccountChange(): Boolean =
+        MultiNoteStore.erasePreviewOnAccountChange(this) {
+            val cardErased = TaskMemoryAccess.erase(this)
+            val fixtureErased = MemoryProbeResume.setEnabled(this, false)
+            cardErased && fixtureErased
+        }
+
+    private fun canUseMemoryLibrary(): Boolean =
+        page == Page.HOME && canUsePreviewNavigation()
 
     private fun startVoice() {
         if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
@@ -645,6 +886,7 @@ class MainActivity : ComponentActivity() {
         refresh()
         if (widgetStart) {
             widgetStart = false
+            if (page.isPreviewSettings()) show(Page.HOME)
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
                 startVoice()
