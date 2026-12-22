@@ -153,21 +153,29 @@ class SetupTest {
         }
     }
 
-    @Test fun homeCreditLinksOnlyFunIncToItsProfile() {
+    @Test fun homeCreditLinksOnlyTheTwoAttributionNames() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            var opened: Intent? = null
+            val opened = mutableListOf<Intent>()
             val host = object : ContextWrapper(context) {
-                override fun startActivity(intent: Intent) { opened = intent }
+                override fun startActivity(intent: Intent) { opened.add(intent) }
             }
             val credit = HomeView(host, {}, {}, {}).descendants().filterIsInstance<TextView>()
                 .single { it.text.toString() == "An experiment by fun.inc\nFork by mariepop13\nNot affiliated with OpenAI" }
             val text = credit.text as Spanned
-            val link = credit.urls.single()
-            assertEquals("fun.inc", text.toString().substring(text.getSpanStart(link), text.getSpanEnd(link)))
+            val expected = listOf(
+                "fun.inc" to "https://x.com/fundotinc",
+                "mariepop13" to "https://github.com/mariepop13/joyride",
+            )
+            val links = credit.urls.sortedBy(text::getSpanStart)
+            assertEquals(expected, links.map {
+                text.toString().substring(text.getSpanStart(it), text.getSpanEnd(it)) to it.url
+            })
             assertTrue(credit.movementMethod is LinkMovementMethod)
-            link.onClick(credit)
-            assertEquals(Intent.ACTION_VIEW, opened?.action)
-            assertEquals("https://x.com/fundotinc", opened?.dataString)
+            assertTrue(opened.isEmpty())
+            // ContextWrapper intercepts both intents; no external app or network is used.
+            links.forEach { it.onClick(credit) }
+            assertEquals(expected.map { Intent.ACTION_VIEW to it.second },
+                opened.map { it.action to it.dataString })
         }
     }
 
