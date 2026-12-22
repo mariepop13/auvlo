@@ -31,6 +31,8 @@ The Joyride screen shows the connection and microphone states separately. To see
 
 Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
 
+Choose **••• → Discreet cursor** before starting a session to make Joy’s cursor smaller when idle. It returns to full size when active. This setting does not change sharing indicators or touch coordinates.
+
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.

@@ -74,4 +74,5 @@
     <string name="mic_muting">Muting microphone…</string>
     <string name="live_session_status">%1$s · %2$s</string>
     <string name="enable_session_notifications">Enable session notifications</string>
+    <string name="discreet_cursor">Discreet cursor</string>
 </resources>

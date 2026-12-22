@@ -30,6 +30,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import inc.`fun`.joyride.art.*
+import inc.`fun`.joyride.skydive.DiscreetCursorIdle
 import inc.`fun`.joyride.skydive.MemoryProbeResume
 import inc.`fun`.joyride.skydive.TaskMemoryAccess
 import inc.`fun`.joyride.skydive.SkydiveForeground
@@ -525,6 +526,15 @@ class MainActivity : ComponentActivity() {
             return options.show()
         }
         addTaskMemoryOptions(options, null)
+        options.menu.add(R.string.discreet_cursor).apply {
+            isCheckable = true
+            isChecked = setup.getBoolean(DiscreetCursorIdle.PREF_KEY, false)
+            setOnMenuItemClickListener {
+                it.isChecked = !it.isChecked
+                setup.edit().putBoolean(DiscreetCursorIdle.PREF_KEY, it.isChecked).apply()
+                true
+            }
+        }
         if (!sessionNotificationsAvailable()) {
             options.menu.add(R.string.enable_session_notifications).setOnMenuItemClickListener {
                 enableSessionNotifications()

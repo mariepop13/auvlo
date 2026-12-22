@@ -10,7 +10,7 @@ import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /** The cursor, ink and messages never intercept user touches. */
-internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long) : AutoCloseable {
+internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: Long, discreet: Boolean = false) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
     private fun dp(v: Int) = (v * ax.resources.displayMetrics.density).roundToInt()
     private fun layout(w: Int, h: Int, flags: Int) = WindowManager.LayoutParams(w, h, TYPE_ACCESSIBILITY_OVERLAY,
@@ -23,7 +23,7 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
         WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()).top
     private val banner = SkydiveAnnouncement(ax, announcementMs)
     private val ink = SkydiveInk(ax)
-    private val pointer = SkydivePointer(ax)
+    private val pointer = SkydivePointer(ax, discreet)
     private val layer = FrameLayout(ax).apply {
         clipChildren = false
         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
@@ -43,7 +43,14 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
 
     fun dismissGreeting() = pointer.dismissGreeting()
 
-    fun announce(value: String) = banner.show(value).also { if (it) pointer.dismissGreeting() }
+    fun wakeCursor() = pointer.wakeCursor()
+
+    fun announce(value: String) = banner.show(value).also {
+        if (it) {
+            pointer.dismissGreeting()
+            pointer.wakeCursor()
+        }
+    }
 
     fun draw(params: JSONObject, width: Int, height: Int): Boolean {
         if (!layer.isAttachedToWindow) return false
@@ -52,7 +59,12 @@ internal class SkydiveOverlays(private val ax: SkydiveWindows, announcementMs: L
             banner.dismiss()
             return true
         }
-        return ink.add(params, width, height).also { if (it) pointer.dismissGreeting() }
+        return ink.add(params, width, height).also {
+            if (it) {
+                pointer.dismissGreeting()
+                pointer.wakeCursor()
+            }
+        }
     }
 
     fun point(x: Float, y: Float, press: Boolean, travelMs: Long = 100) {

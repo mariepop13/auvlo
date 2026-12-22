@@ -3,6 +3,7 @@ package inc.`fun`.joyride.skydive
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.*
+import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup.LayoutParams.WRAP_CONTENT
@@ -14,7 +15,7 @@ import kotlin.math.roundToInt
 
 /** The cursor tip, pulse and injected touch all share the same screen coordinate.
  * Only the images move. Gesture delivery never waits for an animation. */
-internal class SkydivePointer(context: Context) : FrameLayout(context) {
+internal class SkydivePointer(context: Context, discreet: Boolean = false) : FrameLayout(context) {
     private val d = resources.displayMetrics.density
     private val glide = PathInterpolator(.2f, 0f, .15f, 1f)
     private val ink = 0xff161522.toInt()
@@ -25,11 +26,41 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     private var greetingPending = false
     private var connecting = false
     // The rounded tip of the rendered cursor is at (4, 4) inside its 44 dp box.
-    private val cursor = ImageView(context).apply {
+    private val cursor = object : ImageView(context) {
+        var drawScale = 1f
+            set(value) {
+                if (field == value) return
+                field = value
+                invalidate()
+            }
+
+        override fun onDraw(canvas: Canvas) {
+            if (drawScale == 1f) {
+                super.onDraw(canvas)
+                return
+            }
+            val saved = canvas.save()
+            canvas.scale(drawScale, drawScale, pivotX, pivotY)
+            super.onDraw(canvas)
+            canvas.restoreToCount(saved)
+        }
+    }.apply {
         setImageResource(R.drawable.cursor)
         setLayerType(LAYER_TYPE_SOFTWARE, Paint().apply {
             setShadowLayer(2.5f*d, 0f, 1f*d, 0xbd10142c.toInt())
         })
+    }
+    private val quiet = DiscreetCursorIdle(discreet)
+    private val quietAnimator = ValueAnimator.ofFloat(1f, .72f).apply {
+        duration = 180L
+        addUpdateListener { cursor.drawScale = it.animatedValue as Float }
+    }
+    private val becomeQuiet = Runnable {
+        if (available && !connecting && cursor.alpha != 0f &&
+            quiet.remainingMs(SystemClock.uptimeMillis()) == 0L) {
+            if (ValueAnimator.areAnimatorsEnabled()) quietAnimator.start()
+            else cursor.drawScale = .72f
+        }
     }
     // Animate only rotation, around the tip. Gliding and pressing own translation and scale.
     private val idle = CursorIdle()
@@ -74,6 +105,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     }
 
     fun connecting() {
+        resetDiscreetSize()
         prepareBubble()
         connecting = true
         greetingPending = true
@@ -86,12 +118,13 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         connecting = false
         greetingPending = true
         if (!available) targetChanged(false) else showIfReady()
+        wakeCursor(GREETING_MS)
     }
 
     fun finishConnecting() {
         connecting = false
         dismissGreeting()
-        if (!available) targetChanged(false)
+        if (!available) targetChanged(false) else wakeCursor()
     }
 
     fun dismissGreeting() {
@@ -105,7 +138,9 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         pulse.alpha = 0f
         if (available || connecting) {
             showIfReady()
+            wakeCursor(if (greetingPending) GREETING_MS else 0)
         } else {
+            resetDiscreetSize()
             greeting?.dismiss()
             cursor.animate().cancel()
             cursor.alpha = 0f
@@ -119,7 +154,26 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
         idle.reset()
     }
 
+    fun wakeCursor(durationMs: Long = 0) {
+        if (!available || connecting || cursor.alpha == 0f) return
+        val now = SystemClock.uptimeMillis()
+        quiet.activity(now, durationMs)
+        val wait = quiet.remainingMs(now) ?: return
+        removeCallbacks(becomeQuiet)
+        quietAnimator.cancel()
+        cursor.drawScale = 1f
+        postDelayed(becomeQuiet, wait)
+    }
+
+    private fun resetDiscreetSize() {
+        quiet.reset()
+        removeCallbacks(becomeQuiet)
+        quietAnimator.cancel()
+        cursor.drawScale = 1f
+    }
+
     override fun onDetachedFromWindow() {
+        resetDiscreetSize()
         stopIdle()
         super.onDetachedFromWindow()
     }
@@ -127,6 +181,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (oldw > 0 && oldh > 0) {
+            resetDiscreetSize()
             cursor.animate().cancel()
             cursor.alpha = 0f
             destination = null
@@ -154,6 +209,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
             val startX = width * .38f - cursor.measuredWidth / 2f + cursor.pivotX
             val startY = height / 3f - 17*d + cursor.pivotY
             move(last?.x ?: startX, last?.y ?: startY, false, 0)
+            wakeCursor(if (greetingPending) GREETING_MS else 0)
         }
         val bubble = greeting ?: return
         if (!isAttachedToWindow) return
@@ -173,6 +229,7 @@ internal class SkydivePointer(context: Context) : FrameLayout(context) {
     fun point(x: Float, y: Float, press: Boolean = false, travelMs: Long = 100) {
         if (!available) return
         dismissGreeting()
+        wakeCursor(if (press) maxOf(travelMs, PRESS_MS) else travelMs)
         move(x, y, press, travelMs)
     }
 
