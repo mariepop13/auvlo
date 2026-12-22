@@ -122,6 +122,14 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             .filter { score(terms(query), noteText(it.value)) > 0 || terms(query).isEmpty() }
             .sortedWith(ranking(terms(query), { it.pinned }, ::noteText))
 
+    fun searchTasks(query: String, includeArchived: Boolean = false): List<Entry<Task>> {
+        val words = terms(query)
+        return (read() as? Read.Loaded)?.state?.tasks.orEmpty()
+            .filter { includeArchived || !it.value.archived }
+            .filter { words.isEmpty() || score(words, taskText(it.value)) > 0 }
+            .sortedWith(ranking(words, { it.pinned }, ::taskText))
+    }
+
     fun recall(query: String): Recall {
         val state = (read() as? Read.Loaded)?.state?.takeIf { it.mode == Mode.ENABLED }
             ?: return Recall(null, emptyList())
@@ -133,6 +141,18 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val notes = state.notes.filter { !it.value.archived && (it.value.pinned || score(words, noteText(it.value)) > 0) }
             .sortedWith(ranking(words, { it.pinned }, ::noteText)).take(2)
         return Recall(task, notes)
+    }
+
+    private fun eraseSpace(): Boolean = synchronized(lock) {
+        runCatching {
+            if (Files.isDirectory(directory, NOFOLLOW_LINKS)) {
+                Files.newDirectoryStream(directory, ".memory-*.tmp").use { entries ->
+                    entries.forEach { if (Files.isRegularFile(it, NOFOLLOW_LINKS)) Files.deleteIfExists(it) }
+                }
+            }
+            Files.deleteIfExists(path)
+            true
+        }.getOrDefault(false)
     }
 
     private fun edit(expected: Version, change: (State, Version) -> State?): Boolean = synchronized(lock) {
@@ -245,11 +265,45 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         private fun JSONObject.meta(id: UUID, updated: Long, pinned: Boolean, archived: Boolean) =
             put("id", id.toString()).put("updated", updated).put("pinned", pinned).put("archived", archived)
 
-        /** Same exact package/debug + account scope gate as the single-card probe. */
-        fun forProbe(context: Context, space: UUID): MultiNoteStore? {
+        /** Enable once from the local dialog; an unreadable legacy card is never silently skipped. */
+        fun enablePreview(store: MultiNoteStore, legacyDirectory: Path): Boolean = synchronized(lock) {
+            if (store.readLocked() != Read.Missing) return false
+            val legacy = legacyDirectory.resolve("joyride-task-card-v1.txt")
+            if (Files.notExists(legacy, NOFOLLOW_LINKS)) store.enable()
+            else store.migrateLegacy(legacyDirectory)
+        }
+
+        private fun rawProbe(context: Context, space: UUID): MultiNoteStore? {
             if (!MemoryProbeResume.eligible(context)) return null
             val scope = ChatLogin(context).taskMemoryScope() ?: return null
             return MultiNoteStore(context.noBackupFilesDir.toPath().resolve("joyride-multi-note-v2"), scope, space)
+        }
+
+        private val pendingInProcess = mutableSetOf<String>()
+        private fun wipeMarkers(context: Context) =
+            context.getSharedPreferences("joyride-memory-library-wipes", Context.MODE_PRIVATE)
+
+        /** General is the only exposed space. Keep a scoped marker until both versions are cleaned. */
+        fun erasePreviewOnAccountChange(context: Context, eraseOtherMemory: () -> Boolean): Boolean =
+            synchronized(lock) {
+                val store = rawProbe(context, GENERAL) ?: return eraseOtherMemory()
+                val scope = store.scope
+                pendingInProcess.add(scope)
+                val marker = runCatching { wipeMarkers(context).edit().putBoolean(scope, true).commit() }
+                    .getOrDefault(false)
+                val libraryErased = store.eraseSpace()
+                val oldErased = eraseOtherMemory()
+                if (!marker || !libraryErased || !oldErased) return false
+                val removed = runCatching { wipeMarkers(context).edit().remove(scope).commit() }.getOrDefault(false)
+                if (removed) pendingInProcess.remove(scope)
+                removed
+            }
+
+        /** Same exact package/debug + account scope gate as the single-card probe. */
+        fun forProbe(context: Context, space: UUID): MultiNoteStore? = synchronized(lock) {
+            val store = rawProbe(context, space) ?: return null
+            val pending = runCatching { wipeMarkers(context).getBoolean(store.scope, false) }.getOrDefault(true)
+            store.takeUnless { pending || it.scope in pendingInProcess }
         }
     }
 }

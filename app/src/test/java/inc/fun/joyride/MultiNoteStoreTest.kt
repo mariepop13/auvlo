@@ -103,6 +103,30 @@ class MultiNoteStoreTest {
         assertNotNull(s.putNote(state().version, Note("Texte local", "Phrase un\nPhrase deux")))
     }
 
+    @Test fun explicitPreviewEnableNeverSkipsWrongScopeLegacyOrRevivesClearedCard() {
+        val old = root.newFolder("preview-legacy").toPath()
+        val legacy = TaskCardStore(old, a)
+        assertTrue(legacy.enable())
+        assertTrue(legacy.edit(card))
+        assertFalse(MultiNoteStore.enablePreview(store(b), old))
+        assertTrue(MultiNoteStore.enablePreview(store(), old))
+        assertEquals(card, state().tasks.single().value.card)
+        assertTrue(store().disable(state().version))
+        assertFalse(MultiNoteStore.enablePreview(store(), old))
+        assertTrue(store().enable(state().version))
+        assertTrue(state().tasks.isEmpty())
+        assertEquals(card, legacy.state()?.card)
+    }
+
+    @Test fun taskSearchUsesAccentsAndKeepsArchivedEntriesOutByDefault() {
+        val s = store()
+        assertTrue(s.enable())
+        val visible = s.putTask(state().version, Task(card))!!
+        assertNotNull(s.putTask(state().version, Task(card, Status.DONE, archived = true)))
+        assertEquals(listOf(visible), s.searchTasks("PREPARER").map { it.id })
+        assertEquals(2, s.searchTasks("PREPARER", includeArchived = true).size)
+    }
+
     @Test fun concurrentSameRevisionAndPriorEpochCannotOverwrite() {
         val s = store()
         assertTrue(s.enable())
