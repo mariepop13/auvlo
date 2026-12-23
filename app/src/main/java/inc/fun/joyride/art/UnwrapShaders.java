@@ -286,9 +286,54 @@ final class UnwrapShaders {
         uniform vec3 floorLight;   // strength, shadow centre and inverse width
         uniform vec3 dotColor;     // the tear dot's fill (SetupTokens.COLOR_TEAR_DOT)
         out vec4 color;
+        float sq(float x) { return x*x; }
+        float tapSheen(float r, float tap) {
+            return exp(-sq((r-mix(.17,1.03,tap))/.075))
+                 * smoothstep(0.,.12,tap)*(1.-smoothstep(.32,.80,tap));
+        }
         void main() {
             float d = length(uv);
-            if (pulse < -2.5) {
+            if (pulse <= -7.) {
+                // A thin film breaks in place, leaving only two brief, uneven beads.
+                float release = clamp(-pulse - 7., 0., 1.);
+                float press = floorLight.y;
+                vec2 membrane = uv * vec2(1. - .065*press, 1. + .13*press);
+                float r = length(membrane) / .68;
+                float aa = max(.002, fwidth(r));
+                float inside = 1. - smoothstep(1. - aa, 1. + aa, r);
+                float edge = exp(-sq((r - .969) / .033));
+                float upper = clamp(.48 - membrane.y - .24*membrane.x, 0., 1.);
+                vec2 reflection = (membrane - vec2(-.25,-.33)) * vec2(2.8,8.);
+                float glint = exp(-dot(reflection,reflection)) * inside;
+                // Rupture consumes the film in about 100 ms; no traveling edge or expanding aperture.
+                float intact = 1. - smoothstep(.045,.278,release);
+                float film = intact*(inside*(.031 + .18*pow(clamp(r,0.,1.),2.5))
+                           + edge*(.17 + (.39+.045*max(0.,press))*upper) + .36*glint);
+                // A tap sends a shallow sheen through the film, not outside the sphere.
+                float shiver = inside * max(tapSheen(r,floorLight.x), tapSheen(r,floorLight.z)) * intact;
+                float beads = 0.;
+                for (int k = 0; k < 2; ++k) {
+                    float seed = float(k);
+                    float start = .095 + .047*seed;
+                    float t = clamp((release-start)/(.43-start),0.,1.);
+                    float opacity = smoothstep(0.,.16,t)*(1.-smoothstep(.38,1.,t));
+                    float angle = -.94 - .38*seed;
+                    vec2 dir = vec2(cos(angle),sin(angle));
+                    vec2 pos = dir*(.685 + (.19 - .077*seed)*t*(2.-t)) + vec2(.008,.075*t*t);
+                    float size = (.019 - .006*seed)*(1.-.38*t);
+                    float dist = length((uv-pos)*vec2(1.,.89));
+                    beads += (1.-smoothstep(size-.005,size+.005,dist))*opacity;
+                }
+                vec3 rgb = mix(vec3(.08,.48,.56),vec3(.55,.97,1.),upper);
+                color = vec4(mix(rgb,vec3(.58,.92,.96),clamp(beads,0.,1.)*.32),
+                             clamp(film + .084*shiver + .58*beads,0.,1.));
+            } else if (pulse < -4.5) {
+                // Fade to the shared navy backdrop before the square GL surface ends.
+                float radius = length((uv - vec2(.0,.04)) * vec2(1.,1.12));
+                float glow = exp(-4.0 * radius * radius) * (1. - smoothstep(.65,.94,d));
+                vec3 aqua = pulse < -5.5 ? vec3(.02,.66,.57) : vec3(.03,.66,.73);
+                color = vec4(aqua, .28 * glow);
+            } else if (pulse < -2.5) {
                 // Polished blue button. Reflect a narrow softbox along its upper rim.
                 float r = d / .488;
                 float edge = 1. - smoothstep(.994, 1., r);

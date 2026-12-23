@@ -4,7 +4,9 @@ package inc.`fun`.joyride.art
 
 import android.animation.ValueAnimator
 import android.app.ActivityManager
+import android.app.AlertDialog
 import android.content.Context
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Outline
@@ -13,6 +15,7 @@ import android.graphics.RadialGradient
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.RippleDrawable
 import android.graphics.text.LineBreaker
 import android.media.AudioManager
 import android.text.SpannableStringBuilder
@@ -31,6 +34,7 @@ import android.view.animation.OvershootInterpolator
 import android.widget.*
 import androidx.core.net.toUri
 import inc.`fun`.joyride.AccessGuide
+import inc.`fun`.joyride.PAGE_WIDTH_DP
 import inc.`fun`.joyride.R
 import kotlin.math.roundToInt
 
@@ -95,11 +99,11 @@ private fun Context.supportsArt() =
     getSystemService(ActivityManager::class.java)!!.deviceConfigurationInfo.reqGlEsVersion >= 0x30000
 
 private fun Context.still() = ImageView(this).apply {
-    setImageResource(R.drawable.cursor)
+    setImageResource(R.drawable.auvlo_manta)
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
-/** Keep the pouch, floor and landing point fixed while Joy's introduction fades in. */
+/** Keep the bubble, floor and landing point fixed while Auvie’s introduction fades in. */
 internal class WelcomeView(context: Context, opened: Boolean, private val next: () -> Unit) :
     LinearLayout(context), SkyView.Listener {
     private fun introLine(text: CharSequence) = context.title(text).apply {
@@ -121,8 +125,8 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
     }
     private val greeting = introLine(context.getString(R.string.greeting))
     private val description = introLine(SpannableStringBuilder()
-        .append("You can ask me to do anything on your phone and I can do it ")
-        .append("really, really fast.", glow, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE))
+        .append("Tell me what you want to do on your phone. ")
+        .append("We’ll take it one step at a time.", glow, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE))
     private val pulse = ValueAnimator.ofFloat(1f, 0f).apply {
         duration = 1600L
         repeatMode = ValueAnimator.REVERSE
@@ -142,7 +146,7 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
         visibility = INVISIBLE
         addView(copy)
     }
-    private val hint = context.label("Drag the blue dot to open the package").apply {
+    private val hint = context.label(context.getString(R.string.open_intro)).apply {
         minimumHeight = context.dp(48)
         gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
     }
@@ -207,6 +211,10 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
         if (description.isShown && !pulse.isStarted && ValueAnimator.areAnimatorsEnabled()) pulse.start()
     }
 
+    override fun bubbleProgress(count: Int) {
+        if (count in 1..2) hint.text = context.getString(R.string.intro_tap_hint, count)
+    }
+
     override fun progress(motion: UnwrapMotion) {
         if (!unwrapped) {
             unwrapped = true
@@ -238,12 +246,13 @@ internal class WelcomeView(context: Context, opened: Boolean, private val next: 
 private fun Context.illustration(scene: SkyView.Scene) = FrameLayout(this).apply {
     fun fallback() {
         removeAllViews()
-        if (scene == SkyView.Scene.HOME) setBackgroundResource(R.drawable.widget_button)
-        val size = dp(if (scene == SkyView.Scene.HOME) 104 else 150)
-        val gravity = if (scene == SkyView.Scene.HOME) Gravity.TOP or Gravity.CENTER_HORIZONTAL else Gravity.CENTER
-        addView(still(), FrameLayout.LayoutParams(size, size, gravity).apply {
-            if (scene == SkyView.Scene.HOME) topMargin = dp(32)
-        })
+        if (scene == SkyView.Scene.HOME) {
+            setBackgroundResource(R.drawable.auvlo_home_halo)
+            addView(still().apply { scaleType = ImageView.ScaleType.FIT_CENTER }, MATCH_PARENT, MATCH_PARENT)
+        } else {
+            val size = dp(150)
+            addView(still(), FrameLayout.LayoutParams(size, size, Gravity.CENTER))
+        }
     }
     if (supportsArt()) {
         addView(SkyView(context, scene, object : SkyView.Listener {
@@ -297,6 +306,7 @@ internal class SetupView(
         val galaxy = profile != AccessGuide.ANDROID
         val artwork = center.getChildAt(0)
         val controls = context.getString(R.string.controls_name)
+        val appName = context.getString(R.string.app_name)
         if (retrying || galaxy) {
             later.background = null
             later.setTextColor(muted)
@@ -320,14 +330,14 @@ internal class SetupView(
                 center.removeAllViews()
                 center.addView(GalaxyGuideView(context, profile), MATCH_PARENT, MATCH_PARENT)
             }
-            show(context.getString(R.string.access_help_title), context.getString(R.string.galaxy_help, controls),
+            show(context.getString(R.string.access_help_title, appName), context.getString(R.string.galaxy_help, controls),
                 context.getString(R.string.open_app_info), canSkip = true)
             action.setOnClickListener { appInfo() }
             later.setText(R.string.open_accessibility)
             later.setOnClickListener { primary() }
         } else {
             if (artwork !is VideoView) addGuideVideo()
-            show(context.getString(R.string.access_help_title), context.getText(R.string.access_help),
+            show(context.getString(R.string.access_help_title, appName), context.getText(R.string.access_help),
                 context.getString(R.string.open_app_info))
             action.setOnClickListener { appInfo() }
         }
@@ -369,7 +379,7 @@ internal class SetupView(
     }
 }
 
-/** Reuse the setup artwork and controls, with a small lock attached to Joy. */
+/** Reuse the setup artwork and controls, with a small lock attached to Auvie. */
 private class SkydiveAccessView(context: Context, switch: () -> Unit) :
     LinearLayout(context) {
     private val title = context.title("")
@@ -394,6 +404,11 @@ private class SkydiveAccessView(context: Context, switch: () -> Unit) :
         })
     }
 
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val width = minOf(MeasureSpec.getSize(widthMeasureSpec), context.dp(PAGE_WIDTH_DP))
+        super.onMeasure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.EXACTLY), heightMeasureSpec)
+    }
+
     fun show(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?) {
         title.setText(if (signing) R.string.switch_account else R.string.skydive_access_title)
         detail.text = when {
@@ -414,7 +429,7 @@ private class SkydiveAccessView(context: Context, switch: () -> Unit) :
 }
 
 private class AccessArt(context: Context) : View(context) {
-    private val joy = requireNotNull(context.getDrawable(R.drawable.cursor)).apply { setBounds(53, 61, 175, 183) }
+    private val auvie = requireNotNull(context.getDrawable(R.drawable.auvlo_manta)).apply { setBounds(53, 61, 175, 183) }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val glow = RadialGradient(120f, 120f, 120f, 0x663678ff, Color.TRANSPARENT, Shader.TileMode.CLAMP)
 
@@ -427,7 +442,7 @@ private class AccessArt(context: Context) : View(context) {
         paint.shader = null
         save()
         rotate(-9f, 114f, 122f)
-        joy.draw(this)
+        auvie.draw(this)
         restore()
         paint.color = 0xff408bff.toInt()
         drawCircle(159f, 153f, 25f, paint)
@@ -444,53 +459,27 @@ internal class HomeView(
     context: Context,
     start: () -> Unit,
     options: (View) -> Unit,
-    discord: () -> Unit,
     openMemory: (() -> Unit)? = null,
     openSettings: (() -> Unit)? = null,
-) :
-    FrameLayout(context) {
+) : LinearLayout(context) {
+    private val aqua = 0xff69f3f6.toInt()
     private val art = context.illustration(SkyView.Scene.HOME)
-    private val control = FrameLayout(context)
+    private val body = FrameLayout(context)
+    private val landing = LinearLayout(context)
     private var access: SkydiveAccessView? = null
-    private val footer = LinearLayout(context)
-    private val navigation = if (openMemory != null && openSettings != null) LinearLayout(context).apply {
-        orientation = LinearLayout.HORIZONTAL
-        gravity = Gravity.CENTER
-        val surface = 0xff182029.toInt()
-        background = android.graphics.drawable.ColorDrawable(surface)
-        fun addRoute(title: Int, open: () -> Unit) {
-            val route = Button(context).apply {
-                setText(title)
-                textSize = 15f
-                isAllCaps = false
-                minHeight = context.dp(48)
-                minimumHeight = context.dp(48)
-                setPadding(context.dp(12), 0, context.dp(12), 0)
-                setTextColor(0xff62dbeb.toInt())
-                stateListAnimator = null
-                background = android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x2262dbeb),
-                    android.graphics.drawable.ColorDrawable(surface),
-                    android.graphics.drawable.ColorDrawable(Color.WHITE),
-                )
-                filterTouchesWhenObscured = true
-                setOnClickListener { open() }
-            }
-            addView(route, LinearLayout.LayoutParams(0, WRAP_CONTENT, 1f))
-        }
-        addRoute(R.string.memory_nav_memory, openMemory)
-        addView(View(context).apply { setBackgroundColor(0xff2a343e.toInt()) },
-            LinearLayout.LayoutParams(context.dp(1), context.dp(24)))
-        addRoute(R.string.memory_nav_settings, openSettings)
+    private val library = openMemory?.let {
+        icon(R.drawable.ic_home_book, R.string.memory_library_title, aqua) { _ -> it() }
+    }
+    private val settings = openSettings?.let {
+        icon(R.drawable.ic_memory_settings, R.string.memory_nav_settings, aqua) { _ -> it() }
+    }
+    private val status = context.label("").apply {
+        accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE
+        setPadding(context.dp(20), context.dp(8), context.dp(20), 0)
         visibility = GONE
-    } else null
-    private val status = context.label("").apply { accessibilityLiveRegion = ACCESSIBILITY_LIVE_REGION_POLITE }
-    private val menu = ImageButton(context).apply {
-        setImageResource(R.drawable.more)
+    }
+    private val menu = icon(R.drawable.more, R.string.more_options, Color.WHITE, options).apply {
         setBackgroundResource(R.drawable.more_background)
-        contentDescription = context.getString(R.string.more_options)
-        filterTouchesWhenObscured = true
-        setOnClickListener { options(it) }
     }
     private val button = object : Button(context) {
         override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
@@ -498,110 +487,169 @@ internal class HomeView(
             if (isLongClickable) info.addAction(AccessibilityNodeInfo.AccessibilityAction(
                 AccessibilityNodeInfo.ACTION_LONG_CLICK, context.getString(R.string.more_options)))
         }
-
-        override fun setPressed(pressed: Boolean) {
-            super.setPressed(pressed)
-            val scale = if (pressed) .94f else 1f
-            (parent as? View)?.animate()?.scaleX(scale)?.scaleY(scale)
-                ?.setInterpolator(if (pressed) null else OvershootInterpolator())
-                ?.setDuration(if (pressed) 80 else 240)?.start()
-        }
     }.apply {
-        background = null
+        background = RippleDrawable(ColorStateList.valueOf(0x28061523), GradientDrawable().apply {
+            cornerRadius = context.dp(32).toFloat()
+            setColor(aqua)
+        }, null)
         isAllCaps = false
         letterSpacing = -.02f
         includeFontPadding = false
         stateListAnimator = null
-        setTextColor(Color.WHITE)
+        setTextColor(context.getColor(R.color.auvlo_home_background))
         textSize = 23f
-        typeface = Typeface.create(Typeface.DEFAULT, 600, false)
-        gravity = Gravity.CENTER_HORIZONTAL or Gravity.BOTTOM
-        setPadding(0, 0, 0, context.dp(32))
+        typeface = Typeface.create(Typeface.DEFAULT, 700, false)
+        gravity = Gravity.CENTER
+        minimumWidth = context.dp(176)
+        minimumHeight = context.dp(56)
+        setPadding(context.dp(24), context.dp(10), context.dp(24), context.dp(10))
         filterTouchesWhenObscured = true
         setOnClickListener { start() }
         setOnLongClickListener { options(menu); true }
     }
 
     init {
-        val size = context.dp(204)
-        addView(menu, LayoutParams(context.dp(48), context.dp(48), Gravity.TOP or Gravity.END).apply {
-            topMargin = context.dp(8)
-            marginEnd = context.dp(14)
-        })
-        control.addView(art, MATCH_PARENT, MATCH_PARENT)
-        control.addView(button, MATCH_PARENT, MATCH_PARENT)
-        addView(control, LayoutParams(size, size, Gravity.CENTER))
-        status.setPadding(context.dp(20), 0, context.dp(20), 0)
-        addView(status, MATCH_PARENT, WRAP_CONTENT)
-        footer.apply {
-            orientation = LinearLayout.VERTICAL
+        orientation = VERTICAL
+        setBackgroundColor(context.getColor(R.color.auvlo_home_background))
+        addView(FrameLayout(context).apply {
+            library?.let { addView(it, corner(Gravity.START)) }
+            settings?.let { addView(it, corner(Gravity.END)) }
+            addView(menu, corner(Gravity.END))
+        }, MATCH_PARENT, context.dp(56))
+        landing.apply {
+            orientation = VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPagePadding()
-            navigation?.let { addView(it, MATCH_PARENT, WRAP_CONTENT) }
-            addView(context.label("Join our Discord", color = ink, weight = 600).apply {
-                setCompoundDrawablesRelativeWithIntrinsicBounds(0, 0, R.drawable.external, 0)
-                compoundDrawablePadding = context.dp(4)
-                minimumHeight = context.dp(48)
-                setOnClickListener { discord() }
-            }, WRAP_CONTENT, WRAP_CONTENT)
-            addView(context.label(context.getText(R.string.home_credit), size = 14).apply {
-                // Match the bottom baseline of the standard setup captions.
-                setLastBaselineToBottomHeight(status.paint.fontMetricsInt.descent)
-                setLinkTextColor(ink)
-                movementMethod = LinkMovementMethod.getInstance()
+            setPadding(context.dp(12), context.dp(24), context.dp(12), context.dp(48))
+            addView(context.label(context.getString(R.string.auvlo_name), size = 46, color = Color.WHITE, weight = 700).apply {
+                isAccessibilityHeading = true
+            }, MATCH_PARENT, WRAP_CONTENT)
+            addView(mascotStage(), LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
+            addView(button, WRAP_CONTENT, WRAP_CONTENT)
+            addView(status, MATCH_PARENT, WRAP_CONTENT)
+        }
+        body.addView(landing, MATCH_PARENT, MATCH_PARENT)
+        addView(body, LayoutParams(MATCH_PARENT, WRAP_CONTENT, 1f))
+        addView(FrameLayout(context).apply {
+            addView(context.label(context.getString(R.string.auvlo_disclaimer), size = 14, color = 0xffc3cdd5.toInt()).apply {
+                minimumHeight = context.dp(56)
+                setPadding(context.dp(60), context.dp(8), context.dp(60), context.dp(8))
+            }, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            addView(icon(R.drawable.auvlo_about, R.string.auvlo_about, 0xffc3cdd5.toInt()) { showAuvloAbout() },
+                corner(Gravity.END))
+        }, LayoutParams(MATCH_PARENT, WRAP_CONTENT).apply { bottomMargin = context.dp(12) })
+    }
+
+    private fun mascotStage() = object : FrameLayout(context) {
+        init {
+            minimumHeight = context.dp(180)
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            addView(art, LayoutParams(0, 0, Gravity.CENTER))
+            art.filterTouchesWhenObscured = true
+            art.isFocusable = false
+        }
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val size = minOf(measuredWidth, measuredHeight, context.dp(360))
+            val square = MeasureSpec.makeMeasureSpec(size, MeasureSpec.EXACTLY)
+            art.measure(square, square)
+        }
+    }
+
+    private fun corner(edge: Int) = FrameLayout.LayoutParams(
+        context.dp(48), context.dp(48), Gravity.CENTER_VERTICAL or edge
+    ).apply {
+        if (edge == Gravity.START) marginStart = context.dp(12) else marginEnd = context.dp(12)
+    }
+
+    private fun icon(drawable: Int, label: Int, tint: Int, tap: (View) -> Unit) = ImageButton(context).apply {
+        setImageResource(drawable)
+        imageTintList = ColorStateList.valueOf(tint)
+        scaleType = ImageView.ScaleType.CENTER
+        background = RippleDrawable(ColorStateList.valueOf(0x3069f3f6), null, GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(Color.WHITE)
+        })
+        contentDescription = context.getString(label)
+        tooltipText = contentDescription
+        filterTouchesWhenObscured = true
+        setOnClickListener(tap)
+    }
+
+    private fun showAuvloAbout() {
+        val dialog = AlertDialog.Builder(context)
+            .setTitle(R.string.auvlo_about)
+            .setMessage(context.getText(R.string.home_credit))
+            .setNeutralButton(R.string.auvlo_licenses) { _, _ -> showAuvloLicenses() }
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
+        dialog.findViewById<TextView>(android.R.id.message)?.movementMethod = LinkMovementMethod.getInstance()
+    }
+
+    private fun showAuvloLicenses() {
+        val sections = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(context.dp(24), context.dp(8), context.dp(24), context.dp(16))
+        }
+        fun addLicense(heading: Int, asset: String) {
+            sections.addView(TextView(context).apply {
+                setText(heading)
+                setTypeface(typeface, Typeface.BOLD)
+                isAccessibilityHeading = true
+                setPadding(0, context.dp(14), 0, context.dp(8))
+            })
+            sections.addView(TextView(context).apply {
+                text = try {
+                    context.assets.open(asset).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                } catch (_: java.io.IOException) {
+                    context.getText(R.string.auvlo_license_unavailable)
+                }
+                setTextIsSelectable(true)
             })
         }
-        addView(footer, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.BOTTOM))
-    }
-
-    // Keep the button centered unless the footer or a multi-line error would overlap it.
-    override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-        super.onMeasure(widthSpec, heightSpec)
-        val required = (access?.measuredHeight ?: control.measuredHeight) +
-            (if (access == null) status.measuredHeight else 0) + footer.measuredHeight + context.dp(96)
-        if (measuredHeight < required) super.onMeasure(widthSpec, MeasureSpec.makeMeasureSpec(required, MeasureSpec.EXACTLY))
-    }
-
-    override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
-        super.onLayout(changed, l, t, r, b)
-        access?.let {
-            // Center the visible artwork and controls between the menu and footer.
-            // The top 52dp of Joy's illustration is just the glow.
-            val top = (menu.bottom + footer.top - it.height - context.dp(52)) / 2
-            it.offsetTopAndBottom(top - it.top)
-            return
-        }
-        val room = footer.top - status.measuredHeight - context.dp(32)
-        control.offsetTopAndBottom(minOf(0, room - control.bottom))
-        status.offsetTopAndBottom(control.bottom + context.dp(16) - status.top)
+        addLicense(R.string.auvlo_mit_heading, "licenses/joyride-mit.txt")
+        addLicense(R.string.auvlo_nos_heading, "licenses/nos-setup.txt")
+        val scroll = ScrollView(context).apply { addView(sections) }
+        AlertDialog.Builder(context)
+            .setTitle(R.string.auvlo_licenses)
+            .setView(scroll)
+            .setPositiveButton(android.R.string.ok, null)
+            .show()
     }
 
     fun showAccount(signing: Boolean, finishing: Boolean, canResume: Boolean, error: String?, switch: () -> Unit) {
-        control.visibility = GONE
-        status.visibility = GONE
-        navigation?.visibility = GONE
+        landing.visibility = GONE
+        library?.visibility = GONE
+        settings?.visibility = GONE
         menu.visibility = if (signing) INVISIBLE else VISIBLE
         val panel = access ?: SkydiveAccessView(context, switch).also {
             access = it
-            addView(it, LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
+            body.addView(it, FrameLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT, Gravity.CENTER))
         }
         panel.show(signing, finishing, canResume, error)
     }
 
     fun show(live: Boolean, pending: Boolean, message: String, addWidget: (() -> Unit)? = null, showNavigation: Boolean = true) {
         access?.let {
-            removeView(it)
+            body.removeView(it)
             access = null
-            control.visibility = VISIBLE
+            landing.visibility = VISIBLE
         }
         (art.getChildAt(0) as? SkyView)?.setLive(live)
         button.text = if (live) "Stop" else "Start"
         button.contentDescription = context.getString(if (live) R.string.stop_session else R.string.start_voice)
         button.isEnabled = live || !pending
-        val idleNavigation = navigation != null && showNavigation && !live && !pending
-        navigation?.visibility = if (idleNavigation) VISIBLE else GONE
+        button.alpha = if (button.isEnabled) 1f else .56f
+        val idleNavigation = library != null && settings != null && showNavigation && !live && !pending
+        library?.visibility = if (idleNavigation) VISIBLE else GONE
+        settings?.visibility = if (idleNavigation) VISIBLE else GONE
         button.isLongClickable = !idleNavigation && !live && !pending
         menu.visibility = if (pending || idleNavigation) INVISIBLE else VISIBLE
+        art.setOnClickListener(if (button.isEnabled) View.OnClickListener { button.performClick() } else null)
+        art.isClickable = button.isEnabled
+        art.setOnLongClickListener(if (button.isLongClickable) View.OnLongClickListener { button.performLongClick() } else null)
+        art.isLongClickable = button.isLongClickable
+        art.isFocusable = false
         if (addWidget != null && !live && !pending && message.isEmpty()) {
             status.setText(R.string.add_widget)
             status.setTextColor(0xff67b3ff.toInt())

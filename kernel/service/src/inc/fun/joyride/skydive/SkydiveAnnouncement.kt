@@ -71,7 +71,7 @@ internal class SkydiveAnnouncement(context: Context, private val durationMs: Lon
         background = bubble
         words.setLineSpacing(bubble.lineGap.toFloat(), 1f)
         if (!besideCursor) addView(ImageView(context).apply {
-            setImageResource(R.drawable.cursor)
+            setImageResource(R.drawable.auvlo_manta)
             importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }, dp(24), dp(24))
         addView(words, LayoutParams(WRAP_CONTENT, WRAP_CONTENT).apply {

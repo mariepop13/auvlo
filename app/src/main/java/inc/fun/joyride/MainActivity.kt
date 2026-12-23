@@ -95,7 +95,8 @@ class MainActivity : ComponentActivity() {
             setOnApplyWindowInsetsListener { v, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or
                     WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                v.applyPageInsets(windowManager.currentWindowMetrics.bounds.width(), safe)
+                v.applyPageInsets(windowManager.currentWindowMetrics.bounds.width(), safe,
+                    limitWidth = !::page.isInitialized || page != Page.HOME)
                 insets
             }
         }
@@ -142,6 +143,8 @@ class MainActivity : ComponentActivity() {
         if (::page.isInitialized && page == next && !rebuild) return
         offerWidget = false
         page = next
+        container.setBackgroundColor(if (next == Page.HOME) getColor(R.color.auvlo_home_background) else Color.BLACK)
+        container.requestApplyInsets()
         val intro = (current as? WelcomeView)?.takeIf {
             next == Page.SIGN_IN && it.width > 0 && ValueAnimator.areAnimatorsEnabled()
         }
@@ -156,14 +159,14 @@ class MainActivity : ComponentActivity() {
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoiceFromHome()
-            }, ::options, { browse(Uri.parse("https://discord.gg/qYBbGmwBhr")) },
+            }, ::options,
                 openMemory = if (MemoryProbeResume.eligible(this)) ::openMemoryLibrary else null,
                 openSettings = if (MemoryProbeResume.eligible(this)) ::openPreviewSettings else null)
             Page.SETTINGS, Page.DEVELOPER_OPTIONS -> previewSettings(next)
         }
         pages.addView(screen, MATCH_PARENT, MATCH_PARENT)
         if (intro != null) {
-            // Cover the greeting in place. Joy stays at his final pose until the new page passes.
+            // Cover the greeting in place. Auvie stays at the final pose until the new page passes.
             intro.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
             screen.setBackgroundColor(Color.BLACK)
             screen.translationX = intro.width.toFloat()
@@ -254,7 +257,7 @@ class MainActivity : ComponentActivity() {
                         ControlsWait.Result.READY -> requestVoicePermissions()
                         ControlsWait.Result.TIMEOUT -> {
                             pendingStart = false
-                            message = getString(R.string.controls_timeout)
+                            message = getString(R.string.controls_timeout, getString(R.string.controls_name))
                         }
                         ControlsWait.Result.IDLE -> Unit
                     }
@@ -262,18 +265,12 @@ class MainActivity : ComponentActivity() {
                 if (!widgetStart && !live && !pendingStart && message.isEmpty() && visible.value === this) {
                     offerWidget = offerWidget || StartWidget.takeOffer(this, setup)
                 }
-                val status = if (controlsWait.deadline != 0L) getString(R.string.controls_wait) else message
+                val status = if (controlsWait.deadline != 0L) {
+                    getString(R.string.controls_wait, getString(R.string.controls_name))
+                } else message
                 view.show(live, pendingStart, status, if (offerWidget) ::addWidget else null,
                     showNavigation = canUsePreviewNavigation())
             }
-        }
-    }
-
-    private fun browse(uri: Uri) {
-        try {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
-        } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "A web browser is required.", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -372,7 +369,7 @@ class MainActivity : ComponentActivity() {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
             accessStep = AccessStep.RETRY
         } catch (_: ActivityNotFoundException) {
-            Toast.makeText(this, "Touch and hold Joyride, then tap App info.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.app_info_hint, getString(R.string.app_name)), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -384,7 +381,7 @@ class MainActivity : ComponentActivity() {
                 .putExtra(":settings:fragment_args_key", controls.flattenToString()))
             accessStep = AccessStep.GUIDE
             val hint = if (accessGuide == AccessGuide.ANDROID) R.string.controls_hint else R.string.galaxy_hint
-            Toast.makeText(this, getString(hint, getString(R.string.controls_name)),
+            Toast.makeText(this, getString(hint, getString(R.string.controls_name), getString(R.string.app_name)),
                 Toast.LENGTH_LONG).show()
         } catch (_: ActivityNotFoundException) {
             Toast.makeText(this, "Open Accessibility in Android Settings.", Toast.LENGTH_LONG).show()
@@ -411,20 +408,22 @@ class MainActivity : ComponentActivity() {
         offerWidget = false
         refresh()
         if (!StartWidget.requestPin(this, setup)) {
-            dialog = AlertDialog.Builder(this).setTitle(R.string.add_widget).setMessage(R.string.manual_widget)
+            val instructions = getString(R.string.manual_widget, getString(R.string.app_name), getString(R.string.widget_name))
+            dialog = AlertDialog.Builder(this).setTitle(R.string.add_widget).setMessage(instructions)
                 .setPositiveButton(android.R.string.ok, null).show()
         }
     }
 
     private fun addTile() {
+        val appName = getString(R.string.app_name)
         val manager = getSystemService(StatusBarManager::class.java)
         if (manager == null) {
-            Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
+            Toast.makeText(this, getString(R.string.manual_tile, appName), Toast.LENGTH_LONG).show()
             return
         }
         manager.requestAddTileService(
             ComponentName(this, StartTile::class.java),
-            getString(R.string.app_name),
+            appName,
             Icon.createWithResource(this, R.drawable.notification_cursor),
             mainExecutor
         ) { result ->
@@ -432,8 +431,8 @@ class MainActivity : ComponentActivity() {
                 StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED,
                 StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> Unit
                 StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                    Toast.makeText(this, R.string.tile_already_added, Toast.LENGTH_SHORT).show()
-                else -> Toast.makeText(this, R.string.manual_tile, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, getString(R.string.tile_already_added, appName), Toast.LENGTH_SHORT).show()
+                else -> Toast.makeText(this, getString(R.string.manual_tile, appName), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -886,7 +885,7 @@ class MainActivity : ComponentActivity() {
         val selection = pendingMemoryStart
         pendingStart = false
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
-            if (!connected) message = getString(R.string.controls_timeout)
+            if (!connected) message = getString(R.string.controls_timeout, getString(R.string.controls_name))
             else {
                 val launch = Intent(this, SkydiveForeground::class.java)
                     .putExtra("projection", data).putExtra("task", "")

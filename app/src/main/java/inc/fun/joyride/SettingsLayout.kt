@@ -13,8 +13,8 @@ internal const val SETTINGS_GUTTER_DP = 16
 
 internal fun pageSidePadding(available: Int, limit: Int) = ((available - limit) / 2).coerceAtLeast(0)
 
-internal fun View.applyPageInsets(width: Int, safe: Insets) {
-    val pad = pageSidePadding(width - safe.left - safe.right, context.dp(PAGE_WIDTH_DP))
+internal fun View.applyPageInsets(width: Int, safe: Insets, limitWidth: Boolean = true) {
+    val pad = if (limitWidth) pageSidePadding(width - safe.left - safe.right, context.dp(PAGE_WIDTH_DP)) else 0
     setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
 }
 

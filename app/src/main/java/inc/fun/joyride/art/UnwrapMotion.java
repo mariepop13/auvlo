@@ -15,7 +15,6 @@ final class UnwrapMotion {
     static final float DESCRIPTION = HI + SetupTokens.REVEAL_MS + SetupTokens.GREETING_HOLD_MS;
     static final float BUTTON = DESCRIPTION + SetupTokens.REVEAL_MS + SetupTokens.DESCRIPTION_HOLD_MS;
     static final float READ = BUTTON + SetupTokens.REVEAL_MS;
-    private static final float HOLD = INTRO + READ;
     private static final float FOIL_GONE = 1.14f;
     private static final float PI_F = (float) PI;
     private final float dp;
@@ -26,13 +25,19 @@ final class UnwrapMotion {
     private float spin, tiltSpeed, direction = 1;
     private float gripX, gripY, gripCut, squareAt, squareYaw, squarePitch, squareRoll, face;
     private boolean holding, tearing, square;
-    private final boolean floating;
+    private final boolean floating, bubble;
+    private static final float BUBBLE_RISE_MS = 980;
+    private float bubbleTapAt = -400, bubbleEarlierTapAt = -400;
+    private int bubbleTaps;
     private float cut;
     private float elapsed = -1, sweep, skipped;
 
-    UnwrapMotion(float density, boolean floating) {
+    UnwrapMotion(float density, boolean floating) { this(density, floating, false); }
+
+    UnwrapMotion(float density, boolean floating, boolean bubble) {
         dp = density;
         this.floating = floating;
+        this.bubble = bubble;
         if (floating) {
             rest();
             yaw = pitch = 0;
@@ -58,13 +63,22 @@ final class UnwrapMotion {
 
     boolean opening() { return elapsed >= 0; }
     boolean needsFoil() { return !floating && elapsed < SetupTokens.POUR_MS * FOIL_GONE + sweep; }
-    private float end() { return HOLD + sweep; }
+    private float introStart() { return bubble ? BUBBLE_RISE_MS : INTRO; }
+    private float end() { return introStart() + READ + sweep; }
     boolean done() { return elapsed >= end(); }
     boolean needsFrames() { return floating || !done(); }
     boolean holding() { return holding; }
-    boolean landed() { return elapsed >= SetupTokens.POUR_MS + sweep; }
+    boolean landed() { return elapsed >= (bubble ? BUBBLE_RISE_MS : SetupTokens.POUR_MS) + sweep; }
     float torn() { return cut; }
-    float introTime() { return elapsed - sweep - INTRO; }
+    float introTime() { return elapsed - sweep - introStart(); }
+    boolean bubbleHit(float x, float y) {
+        return bubble && !opening() && radius > 0 && hypot(x - cx, y - cy) <= max(24 * dp, radius * 1.5f);
+    }
+    void pressBubble(int count) {
+        bubbleTaps = count;
+        bubbleEarlierTapAt = bubbleTapAt;
+        bubbleTapAt = clock;
+    }
 
     void rest() {
         elapsed = end();
@@ -76,7 +90,7 @@ final class UnwrapMotion {
         if (t < 0 || t >= BUTTON) return;
         float cue = t < HI ? HI : t < DESCRIPTION ? DESCRIPTION : BUTTON;
         skipped += cue - t;
-        elapsed = INTRO + sweep + cue;
+        elapsed = introStart() + sweep + cue;
     }
 
     /** A grip on the seam gives haptic feedback. A grip on the body just holds the rotation. */
@@ -155,6 +169,10 @@ final class UnwrapMotion {
     /** Keyboard and accessibility activation sweep the remaining seam automatically. */
     void open() {
         if (opening()) return;
+        if (bubble) {
+            elapsed = 0;
+            return;
+        }
         if (!square) align();
         up(0, 0);
         gripCut = cut;
@@ -169,6 +187,11 @@ final class UnwrapMotion {
         }
         if (done()) return;
         if (animate) clock += ms;
+        if (bubble) {
+            if (opening()) elapsed = animate ? min(end(), elapsed + ms) : end();
+            else if (!animate) bubbleTapAt = bubbleEarlierTapAt = clock - 400;
+            return;
+        }
         if (opening()) {
             elapsed = animate ? min(end(), elapsed + ms) : end();
             cut = mix(gripCut, 1, ease(0, 90 + sweep, elapsed));
@@ -236,6 +259,7 @@ final class UnwrapMotion {
     /** Filled in place on the render thread. The UI thread also samples it for hit testing. */
     static final class Frame {
         final ObjectPose bag = new ObjectPose(), cursor = new ObjectPose();
+        float welcomePour, bubbleTap, bubbleEarlierTap, bubblePress;
         float focal, floor, dotX, dotY, dotRadius, pulse, cut, tip, side, strip, mouth, light, glow, contact;
         float squash, taper, bend, eyes, rightEye, lookX, lookY;
     }
@@ -244,13 +268,19 @@ final class UnwrapMotion {
         f.focal = max(1, 7 * radius);
         if (floating) {
             f.bag.radius = f.dotRadius = 0;
+            f.welcomePour = 1;
             f.light = 1;
             f.floor = introY + introRadius;
             idle(f);
             return;
         }
+        if (bubble) {
+            sampleBubble(f);
+            return;
+        }
         float time = max(0, elapsed - sweep);
         float pour = time / SetupTokens.POUR_MS;
+        f.welcomePour = pour;
         float turn = ease(.16f, .60f, pour), lift = ease(.10f, .52f, pour);
         float away = ease(.68f, FOIL_GONE, pour);
         float bob = .026f * (float) sin(clock * .002f) * (square ? 1 - ease(0, SetupTokens.SQUARE_MS, clock - squareAt) : 1);
@@ -304,6 +334,44 @@ final class UnwrapMotion {
         float ground = floor - e.radius * UnwrapMesh.support(e.rotation, f.squash, f.taper);
         e.y = min(ground, e.y);
         f.contact = contact(ground - e.y, e.radius);
+    }
+
+    private void sampleBubble(Frame f) {
+        float age = clamp((clock - bubbleTapAt) / 295);
+        float earlier = clamp((clock - bubbleEarlierTapAt) / 295);
+        // Each strike begins at zero. Let close strikes share the compression, without
+        // deleting the preceding rebound or permitting their peaks to double the deformation.
+        float a = .65f * pulse(age, 0, .17f, .50f), b = .65f * pulse(earlier, 0, .17f, .50f);
+        float rebound = .20f * (pulse(age, .31f, .56f, .94f) + pulse(earlier, .31f, .56f, .94f));
+        float tap = a + b - a*b - rebound;
+        float tension = pulse(elapsed, 0, 92, 190);
+        float bob = .019f * (float) sin((opening() ? clock - elapsed : clock) * .003f);
+        f.bubblePress = tap + (1 - tap) * tension;
+        f.bubbleTap = age;
+        f.bubbleEarlierTap = earlier;
+        float release = opening() ? clamp((elapsed - 80) / 430) : 0;
+        f.welcomePour = release;
+        f.cut = bubbleTaps * .08f;
+        f.bag.place(cx, cy + radius * bob * (1 - release),
+            release >= 1 ? 0 : radius, 0, 0, 0);
+        f.dotRadius = f.glow = f.contact = 0;
+        f.light = 1;
+        f.floor = floor;
+        f.cursor.radius = 0;
+        if (!opening()) return;
+        if (elapsed >= BUBBLE_RISE_MS) {
+            introduce(f, introTime());
+            return;
+        }
+        float travel = clamp((elapsed - 105) / (BUBBLE_RISE_MS - 105));
+        // Float up briskly, then brake gently into the exact first greeting pose.
+        float lift = travel * travel * (6 - travel * (8 - 3 * travel));
+        float crest = pulse(travel, 0, .44f, .94f);
+        float size = mix(radius * .48f, introRadius, lift);
+        f.cursor.place(cx + radius * .055f * crest,
+            mix(cy + radius * bob, introY, lift) - radius * .09f * crest,
+            size, 0, 0, -.065f * crest);
+        f.squash = 1 - .027f * crest;
     }
 
     private static float contact(float gap, float size) { return 1 / (1 + 2.8f * gap / max(1, size)); }

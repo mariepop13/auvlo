@@ -6,6 +6,7 @@ import android.content.Context;
 import android.os.Build;
 import android.util.Log;
 import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.ViewConfiguration;
 import android.widget.Button;
 import inc.fun.joyride.R;
@@ -15,6 +16,7 @@ final class SkyView extends KineticView {
     enum Scene { WELCOME, SIGN_IN, ACCESS, HOME }
     interface Listener {
         void progress(UnwrapMotion motion);
+        default void bubbleProgress(int count) {}
         void failed();
     }
 
@@ -24,6 +26,7 @@ final class SkyView extends KineticView {
     private final AppOrbit orbit;
     private final Listener listener;
     private final int slop;
+    private final BubbleTaps bubble;
     private float startX, startY;
     private boolean moved;
 
@@ -32,8 +35,9 @@ final class SkyView extends KineticView {
         this.scene = scene;
         this.listener = listener;
         slop = ViewConfiguration.get(context).getScaledTouchSlop();
-        motion = new UnwrapMotion(getResources().getDisplayMetrics().density, scene != Scene.WELCOME);
-        renderer = new UnwrapRenderer(getResources(), motion, scene, error -> post(() -> {
+        bubble = scene == Scene.WELCOME ? new BubbleTaps() : null;
+        motion = new UnwrapMotion(getResources().getDisplayMetrics().density, scene != Scene.WELCOME, bubble != null);
+        renderer = new UnwrapRenderer(getResources(), motion, scene, R.drawable.auvlo_manta, error -> post(() -> {
             Log.w("Joyride", "Could not render artwork: " + error);
             if (isAttachedToWindow()) listener.failed();
         }));
@@ -44,6 +48,18 @@ final class SkyView extends KineticView {
             setFocusable(true);
             setContentDescription(context.getString(R.string.meet_joy));
             setOnClickListener(v -> {
+                if (bubble != null) {
+                    if (!bubble.click()) return;
+                    int count = bubble.count();
+                    listener.bubbleProgress(count);
+                    if (count < BubbleTaps.REQUIRED) {
+                        setStateDescription(context.getString(R.string.intro_tap_progress, count));
+                        synchronized (motion) { motion.pressBubble(count); }
+                        performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+                        requestRender();
+                        return;
+                    }
+                }
                 synchronized (motion) {
                     if (motion.opening()) return;
                     motion.open();
@@ -86,6 +102,7 @@ final class SkyView extends KineticView {
         setClickable(false);
         setFocusable(false);
         setContentDescription(null);
+        if (bubble != null) setStateDescription(null);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -108,7 +125,15 @@ final class SkyView extends KineticView {
         restart();
     }
 
+    @Override public boolean onTouchEvent(MotionEvent event) {
+        if (bubble != null && event.getActionMasked() == MotionEvent.ACTION_POINTER_DOWN) bubble.cancel();
+        return super.onTouchEvent(event);
+    }
+
     @Override boolean grab(float x, float y) {
+        if (bubble != null) {
+            synchronized (motion) { return bubble.press(motion.bubbleHit(x, y), x, y); }
+        }
         if (scene == Scene.HOME) return false;
         startX = x;
         startY = y;
@@ -124,6 +149,10 @@ final class SkyView extends KineticView {
     }
 
     @Override void drag(float x, float y) {
+        if (bubble != null) {
+            bubble.move(x, y, slop);
+            return;
+        }
         if (Math.hypot(x - startX, y - startY) > slop) moved = true;
         if (!moved && scene != Scene.WELCOME) return;
         int tick = (int) (motion.torn() * 10);
@@ -143,6 +172,10 @@ final class SkyView extends KineticView {
     }
 
     @Override void lift(float vx, float vy, boolean released) {
+        if (bubble != null) {
+            if (bubble.release(released)) performClick();
+            return;
+        }
         synchronized (motion) {
             if (orbit != null && orbit.holding()) {
                 orbit.release(moved ? vx : 0, moved ? vy : 0, !moved && released);

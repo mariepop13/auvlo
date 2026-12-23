@@ -5,23 +5,17 @@ import static android.opengl.GLES30.*;
 import static org.junit.Assert.*;
 
 import android.graphics.Bitmap;
-import android.graphics.Matrix;
 import android.opengl.EGLConfig;
 import android.opengl.EGLContext;
 import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import androidx.test.platform.app.InstrumentationRegistry;
-import java.io.File;
-import java.io.FileOutputStream;
 import java.nio.ByteBuffer;
 import org.junit.Test;
 
-/** Render the same mesh offscreen for the launcher, RemoteViews and control overlays.
- * After running this test, refresh the packaged resource with
- * adb exec-out run-as inc.fun.joyride.debug cat cache/cursor.png > app/src/main/res/drawable-nodpi/cursor.png
- */
+/** Verify that the welcome scene renders with a transparent background. */
 public class ArtworkTest {
-    @Test public void renderCursor() throws Exception {
+    @Test public void renderWelcomeScene() throws Exception {
         EGLDisplay display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
         assertTrue(eglInitialize(display, null, 0, null, 0));
         EGLConfig[] configs = new EGLConfig[1];
@@ -48,13 +42,6 @@ public class ArtworkTest {
             image.copyPixelsFromBuffer(pixels);
             assertEquals(0, image.getPixel(0,0));
             assertNotEquals(0, image.getPixel(size/2,size/2));
-            Matrix transform = new Matrix();
-            transform.setScale(.25f, -.25f);
-            Bitmap icon = Bitmap.createBitmap(image, 0, 0, size, size, transform, true);
-            File cache = app.getCacheDir();
-            try (FileOutputStream out = new FileOutputStream(new File(cache, "cursor.png"))) {
-                assertTrue(icon.compress(Bitmap.CompressFormat.PNG, 100, out));
-            }
         } finally {
             eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
             eglDestroySurface(display, surface);

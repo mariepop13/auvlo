@@ -45,7 +45,7 @@ internal class SkydivePointer(context: Context, discreet: Boolean = false) : Fra
             canvas.restoreToCount(saved)
         }
     }.apply {
-        setImageResource(R.drawable.cursor)
+        setImageResource(R.drawable.auvlo_pointer)
         setLayerType(LAYER_TYPE_SOFTWARE, Paint().apply {
             setShadowLayer(2.5f*d, 0f, 1f*d, 0xbd10142c.toInt())
         })
