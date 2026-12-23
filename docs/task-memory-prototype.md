@@ -1,6 +1,6 @@
 # Task memory preview
 
-This fork experiments with local intersession task memory in the separate, debuggable `inc.fun.joyride.memorypreview` Android application. The standard debug and release applications do not enable the preview memory paths. The preview uses the existing Skydive voice session text submission and display annotation transport; it does not declare a remote memory tool or require another paid API.
+This fork experiments with local intersession task memory in the separate, debuggable `io.github.mariepop13.auvlo.memorypreview` Android application. The standard debug and release applications do not enable the preview memory paths. The preview uses the existing Skydive voice session text submission and display annotation transport; it does not declare a remote memory tool or require another paid API.
 
 ## Task card
 
@@ -32,26 +32,26 @@ The `MemoryProbeResumeTest`, `TaskCardStoreTest` and `TaskMemorySessionTest` JVM
 
 On 2026-12-22, the owner tested the isolated preview on the Fold. The synthetic path delivered an initial note, then stored a new checkpoint from a rendered annotation and recalled it in a fresh session. The owner also confirmed the real three-field task card for a fictional diorama was automatically saved and visible in the menu, followed by correct recall after Stop and a new session. A later explicit full process stop left the nonempty card unchanged; after reopening the preview, the owner shared a capture showing Auvie recalled the missing figurine without the card being opened. These checks demonstrate the tested write, store and recall path on this device, not native service memory or universal compatibility. Automatic production of cards depends on Auvie emitting an eligible annotation.
 
-The owner spoke short phrases; Joyride's current Android playback is disabled, so the test asks Auvie to write a response rather than speak. A visible annotation alone is not proof of saving: confirm **Task card saved locally** or inspect the card, then hide the card before testing recall.
+The owner spoke short phrases; Auvlo's current Android playback is disabled, so the test asks Auvie to write a response rather than speak. A visible annotation alone is not proof of saving: confirm **Task card saved locally** or inspect the card, then hide the card before testing recall.
 
 ## Offline fixtures and Android process-boundary tests
 
 The separate debug-only `TaskMemoryPrototype` models a local archive per synthetic account. A snapshot contains task and virtual-file metadata only; note bodies are available in bounded pages for the current epoch and revision. Updates validate references and atomically replace the archive. Pausing hides a retained archive; resuming and clearing invalidate earlier versions. This fixture is not wired to the live service or the real card.
 
-Run `./gradlew :app:testDebugUnitTest --tests 'inc.fun.joyride.memory.TaskMemoryPrototypeTest'`. The two instrumentation restart methods must be run separately, in order, with the same unused fixture token and a chosen device or emulator with a matching Joyride debug app and test APK already installed. They exercise only their dedicated app-private fixture. A failed run may leave that fixture behind; use a new token next time.
+Run `./gradlew :app:testDebugUnitTest --tests 'io.github.mariepop13.auvlo.memory.TaskMemoryPrototypeTest'`. The two instrumentation restart methods must be run separately, in order, with the same unused fixture token and a chosen device or emulator with a matching Auvlo Dev app and test APK already installed. They exercise only their dedicated app-private fixture. A failed run may leave that fixture behind; use a new token next time.
 
 ```sh
 # Set SERIAL to the explicitly chosen test device's ADB serial.
 RUN=fixture20261222a
-TEST_CLASS='inc.fun.joyride.memory.TaskMemoryRestartTest'
-RUNNER=inc.fun.joyride.debug.test/androidx.test.runner.AndroidJUnitRunner
+TEST_CLASS='io.github.mariepop13.auvlo.memory.TaskMemoryRestartTest'
+RUNNER=io.github.mariepop13.auvlo.debug.test/androidx.test.runner.AndroidJUnitRunner
 adb -s "$SERIAL" shell am instrument -w -e memoryFixtureRun "$RUN" \
   -e class "$TEST_CLASS#seedFixtureInFirstInvocation" "$RUNNER"
 adb -s "$SERIAL" shell am instrument -w -e memoryFixtureRun "$RUN" \
   -e class "$TEST_CLASS#verifyFixtureInSecondInvocation" "$RUNNER"
 ```
 
-The separate `JoyrideVoiceAppendLoopbackTest` runs the packaged QuickJS runtime against a simulated peer and checks matching and mismatched delivery receipts. It does not use the real service. Both restart fixture invocations and both loopback methods passed on the Fold before the live-preview tests.
+The separate `AuvloVoiceAppendLoopbackTest` runs the packaged QuickJS runtime against a simulated peer and checks matching and mismatched delivery receipts. It does not use the real service. Both restart fixture invocations and both loopback methods passed on the Fold before the live-preview tests.
 
 ## Research references
 

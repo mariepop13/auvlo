@@ -40,11 +40,11 @@ Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAV
 
 | Local build | Gradle task | Application ID |
 | --- | --- | --- |
-| Auvlo Dev | `:app:assembleDebug` | `inc.fun.joyride.debug` |
-| Auvlo Memory Preview | `:app:assembleMemoryPreview` | `inc.fun.joyride.memorypreview` |
-| Auvlo | `:app:assembleRelease` | `inc.fun.joyride` |
+| Auvlo Dev | `:app:assembleDebug` | `io.github.mariepop13.auvlo.debug` |
+| Auvlo Memory Preview | `:app:assembleMemoryPreview` | `io.github.mariepop13.auvlo.memorypreview` |
+| Auvlo | `:app:assembleRelease` | `io.github.mariepop13.auvlo` |
 
-Run `./gradlew` with the task you want and find the APK under `app/build/outputs/apk/`. Only the memory preview enables the experimental library. Each application ID has separate storage. Updating an existing install requires the matching ID and signing certificate. The earlier Auvlo identity preview is a separate app.
+Run `./gradlew` with the task you want and find the APK under `app/build/outputs/apk/`. Only the memory preview enables the experimental library. Each application ID has separate storage. Updating an existing install requires the matching ID and signing certificate. Android installs these variants alongside existing installations with different IDs. They start with their own storage and require sign-in and permissions.
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
@@ -58,7 +58,7 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `SKYDROID_KEY_DIR` (default `~/.local/share/skydroid`) at the original `release.p12` (alias `skydroid`) and its one-line `password` file.
 
-Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
+Run `./scripts/release.sh` to test, sign, and verify. Attach `auvlo.apk` and `auvlo.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
 
 ## Credits
 

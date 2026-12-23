@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Auvlo requires Android 13 or later. Check the [setup guide](https://github.com/mariepop13/joyride#get-started) and existing reports in this fork first.
+        Auvlo requires Android 13 or later. Check the [setup guide](https://github.com/mariepop13/auvlo#get-started) and existing reports in this fork first.
 
         Include your build name and whether you used the inner or outer display on a foldable.
   - type: input
@@ -22,7 +22,7 @@ body:
     validations:
       required: true
   - type: input
-    id: joyride
+    id: auvlo
     attributes:
       label: Auvlo version
       description: Provide the version or commit and the build you used.
