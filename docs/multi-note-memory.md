@@ -1,8 +1,8 @@
-# Multi-note memory: local storage foundation
+# Multi-note memory and selected session context
 
-This phase adds a dormant, application-private, no-backup v2 store for Memory
-Probe. No screen, session transport, automatic write, real account migration, or
-action execution is connected. The existing single card is unchanged.
+The Memory Library uses an application-private, no-backup v2 store in the
+Memory Probe build. The ordinary unselected Joy start retains its existing
+single-card behavior.
 
 A store is scoped to a verified account and a local space. It separates notes
 (title, text, tags) and tasks (objective, progress, next step, status) and supports
@@ -15,24 +15,13 @@ Rejected changes do not evict existing entries.
 Migration imports the exact legacy card and mode into General and verifies the
 new file after atomic replacement. It keeps legacy bytes intact. Existing v2
 always wins; a corrupt v2 never falls back. Clear and disable write an empty
-v2 marker so that importing again cannot restore cleared entries. No fallback
-is automatic. Before enabling or integrating v2, the caller must offer the
-legacy migration first and must stop using v1 as the live store after migration.
-The integration must decide when to delete retained v1 bytes, coordinate
-sign-out and both versions' deletion, and define a bounded space lifecycle.
-This foundation does not itself make a whole-account erasure or retention policy.
+v2 marker so that importing again cannot restore cleared entries. No automatic fallback occurs when an explicitly selected v2 context is
+stale or unavailable. The ordinary v1 path is separate.
 
 Updates use a process-local lock and a checked epoch/revision; simultaneous
-external-process writers are not supported. Before shipping any Joy integration,
-add an explicit scope-safe disclosure/selection UI and keep recalled text separate
-from actions; no API calls or credentials are added by this phase.
-
-An eventual automatic-write API must enforce ENABLED and the current scope and
-epoch atomically within the mutation, not via a separate state read. The present
-put methods are for manual edits and must not be called by capture code. Recall
-returns records, not a transport payload: a future sender must separately
-limit serialized UTF-8 bytes, disclose what will leave the device, and must not
-resume the legacy reader if v2 starts failing.
+external-process writers are not supported. Manual edits can change v2 content. With automatic memory enabled, Joy may
+add bounded candidates. The manually selected transport does not request
+annotations or save anything Joy says or does.
 
 The Memory Library preview now exposes General from the idle menu of the exact
 Memory Probe package only. It requests explicit library opt-in, copies a valid
@@ -41,7 +30,7 @@ original card still used by Joy. General is the sole accessible v2 space; its
 data and temporary writes are removed for the verified outgoing account on
 explicit account change or sign-out. Both original and synthetic memories still
 follow their existing sign-out cleanup. Clear library affects only v2, retaining
-its empty marker and leaving the original card intact. No session is wired to v2.
+its empty marker and leaving the original card intact.
 
 Every dialog rechecks the idle session state and account scope before reading
 or changing the library. Account cleanup records a scoped pending marker until
@@ -49,3 +38,75 @@ both memory versions are cleared; a failed cleanup blocks library access for tha
 account while the marker remains. A failed marker write blocks access in the
 current process; persistent recovery cannot be guaranteed if storage itself is
 unwritable. Sign-out still clears the login even if local cleanup reports failure.
+
+## Use in one Joy voice session
+
+Choose up to two notes and two open tasks (at most one ACTIVE), review the
+exact offered excerpts, and explicitly start the selected voice session.
+Only these excerpts leave the device, via Joy's existing typed input channel.
+Notes have at most 320 UTF-8 bytes of excerpt fields, tasks at most 400, and the
+complete structured selection at most 2,048 UTF-8 bytes. Tags, IDs, account,
+and all unselected library content are excluded. This is untrusted historical
+reference, not permission for Joy to act. No new API or credentials are used.
+
+The selection is held in process memory and bound to General, the current
+account, and the exact store epoch/revision and entry IDs. The screen-share
+start carries only a short-lived single-use nonce and selection marker, not
+note text. Editing, pausing, clearing, signing out, or replacing the selection
+invalidates the attempt. The service checks again before it queues the attempt,
+when the bridge consumes it, and under a store/transport lock at the final
+nonblocking local data-channel enqueue. Stop cancels anything that has not
+reached that enqueue; it cannot withdraw data already sent. The selection is
+never retried on reconnect, process recreation, a missing receipt, or failure.
+An invalid selected attempt does not send the old v1 card. The existing
+control lock remains active; a valid receipt only enables the user's existing
+explicit unlock action. Failure leaves controls locked; end the session and
+review a fresh selection rather than retrying it in place.
+
+## Automatic memory in the preview
+
+Automatic memory is off by default. A single separate opt-in covers local
+Joy-saved entries and the bounded startup recap of eligible Joy-saved entries.
+A deliberate Home voice Start activates it; widget, quick tile, and reconnect
+do not. Manual selected context wins for that session and has no writeback.
+Start without memory skips both library and legacy memory. A no-memory session uses the ordinary non-memory device-action protections.
+
+The existing typed channel sends setup and, when applicable, a bounded recap
+under the exact account/library epoch guard. The phone only accepts a small
+versioned annotation from a matching live session/window after the setup
+receipt. Acceptance does not unlock device actions. Standard automatic memory allows
+at most four attempted candidates per session, at least four seconds apart, and does not
+retry after Stop, return to the network, invalidation, or a missing receipt.
+No raw transcript, camera content, or new API is requested or stored by this
+feature. The annotation is not painted as raw text over the user's apps.
+
+Joy is instructed to use only facts and tasks the user clearly states in the
+current session. The app cannot independently prove a spoken user turn or
+guarantee that a candidate is accurate or free of sensitive information, so
+review the Joy-saved entries in the library and exclude or remove any that are
+wrong. The app does not force a final annotation when a session ends; a candidate
+that has not been received before Stop is not saved.
+
+The new reader accepts the previous local library schema. Once opt-in or
+Joy provenance has been recorded, an older strict APK may reject that library.
+Turning automatic memory off stops capture and recap but does not remove
+provenance. Existing consent is not expanded silently. Do not blindly downgrade the APK or reset the library to repair an
+older build; preserve the local data and continue with a compatible reader.
+
+## Expanded automatic memory and local review
+
+A separate explicit opt-in enables expanded automatic memory: a startup recap
+of at most six Joy-saved notes and four open Joy-saved tasks, with an aggregate
+6,144 UTF-8 byte bound, and up to twelve attempted candidates in an active
+session (at least four seconds apart). Standard automatic memory remains at two
+notes, two open tasks, a 2,048-byte bound, and four attempts. Manual context
+selection stays at its original limits. All startup context is still historical
+reference, never permission to control the device. No full transcript or
+additional service is introduced.
+
+The local library identifies redundant or potentially outdated entries for
+review. Similar titles or goals are not proof that an entry is obsolete:
+review the exact entries before archiving a suggestion. This is reversible and
+never automatically deletes information, modifies pinned or active tasks, or
+resurrects an archived duplicate. Archived entries still count against local
+storage quotas; archiving helps organize recall rather than freeing space.

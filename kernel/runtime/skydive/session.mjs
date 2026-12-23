@@ -98,24 +98,26 @@ export function typedSession({instruction, voice = false, send, ready, close, co
     }
   }
 
-  function submit(text, completion) {
+  function submit(text, completion, selectedNonce) {
     const event_id = randomUUID(), submission_id = randomUUID();
     receipt = {event_id, submission_id, completion};
-    send({type:'input.text.append', source:'typed', text, event_id, submission_id});
+    send({type:'input.text.append', source:'typed', text, event_id, submission_id}, selectedNonce);
   }
   // One outstanding submission. Never replay text after a missing receipt.
-  async function append(text) {
+  async function append(text, freshSelection, selectedNonce) {
     if (ended || !active) throw Error('No active Skydive session');
     // A follow-up taken off the kernel queue has not been sent yet. Wait
     // through the existing bounded ICE recovery, never resend after submit.
+    if (reconnect && freshSelection) throw Error('Selected context is not sent on recovery');
     if (reconnect) await reconnect.promise;
     if (ended || disconnected) throw Error('Skydive peer disconnected');
     if (receipt) throw Error('Skydive input already pending');
+    if (freshSelection) text = freshSelection();
     validate(text);
     redirect();
     timeout = deadline();
     const completion = Promise.withResolvers();
-    try { submit(text, completion); }
+    try { submit(text, completion, selectedNonce); }
     catch {
       stop();
       close(Error('Could not send Skydive instruction'));

@@ -34,7 +34,7 @@ class LoopbackTest {
 
     private suspend fun checkStartupError(code: String, expected: SkydiveCalls.Outcome) {
         val outcome = CompletableDeferred<SkydiveCalls.Outcome>()
-        val calls = SkydiveCalls(context, {}, { fail("Unexpected session") },
+        val calls = SkydiveCalls(context, { _, _ -> }, { fail("Unexpected session") },
             { outcome.complete(it) }) { _, _, _ -> fail("Unexpected input") }
         try {
             calls.post("start", JSONObject().put("id", "test").put("task", ""))
@@ -58,7 +58,7 @@ class LoopbackTest {
         val probe = if (rates.isNotEmpty()) MotionProbe() else null
         val ready = CompletableDeferred<Unit>()
         val sent = Channel<String>(8)
-        val calls = SkydiveCalls(context, { sent.trySend(it) }, { ready.complete(Unit) },
+        val calls = SkydiveCalls(context, { text, _ -> sent.trySend(text) }, { ready.complete(Unit) },
             { ready.completeExceptionally(IllegalStateException("Protocol closed")) }) { method, p, ack ->
             when (method) {
                 "type_text", "skydive_label" -> received.trySend(p.getString("text"))
