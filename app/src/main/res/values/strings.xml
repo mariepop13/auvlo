@@ -23,7 +23,7 @@
     <string name="controls_wait">Connecting to %1$s…</string>
     <string name="controls_timeout">%1$s didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to %2$s.</string>
-    <string name="home_credit">Based on Joyride by <a href="https://github.com/fundotinc/joyride">fun.inc</a>\nFork by <a href="https://github.com/mariepop13/joyride">mariepop13</a>\nNot affiliated with OpenAI</string>
+    <string name="home_credit">Based on Joyride by <a href="https://github.com/fundotinc/joyride">fun.inc</a>\nFork by <a href="https://github.com/mariepop13/auvlo">mariepop13</a>\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
@@ -46,7 +46,7 @@
     <string name="voice_greeting">Auvie here!</string>
     <string name="working">Working</string>
     <string name="access">During a session, Auvlo reads the focused window, taps, swipes and edits text on your behalf. Screen sharing starts separately. Return to Auvlo and tap Stop to end control.</string>
-    <string name="meet_joy">Tap the bubble 3 times to meet Auvie</string>
+    <string name="meet_auvie">Tap the bubble 3 times to meet Auvie</string>
     <string name="greeting">"Hi, I’m Auvie."</string>
     <string name="sharing_notice">While in use, Auvlo shares microphone and screen input with ChatGPT.</string>
     <string name="enable_controls">Turn on %1$s to let Auvie use any apps you have installed.</string>

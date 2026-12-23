@@ -34,7 +34,7 @@
     <string name="flow_see">What Auvie can save and see</string>
     <string name="flow_change">What Auvie can change</string>
     <string name="flow_share">Read my manual tasks</string>
-    <string name="flow_joy_edit">Edit tasks Auvie saved</string>
+    <string name="flow_auvie_edit">Edit tasks Auvie saved</string>
     <string name="flow_manual_edit">Edit my manual tasks</string>
     <string name="flow_save_help">Save short notes and tasks on this phone and reuse them in voice sessions started from Home.</string>
     <string name="flow_private">Manual notes are never shared automatically.</string>
@@ -50,7 +50,7 @@
     <string name="flow_turn_off">Turn off</string>
     <string name="flow_auto_off">Turning off automatic memory also turns off sharing, editing and expanded limits. Your library stays on this phone.</string>
     <string name="flow_share_off">Stop automatic sharing and editing of your manual tasks? This cannot take back text already sent.</string>
-    <string name="flow_joy_off">Turn off editing for all tasks? Your sharing choices will stay the same.</string>
+    <string name="flow_auvie_off">Turn off editing for all tasks? Your sharing choices will stay the same.</string>
     <string name="flow_edit_off">Manual tasks will be read-only for Auvie.</string>
     <string name="flow_limits_off">Return to two notes, two open tasks and four save attempts per session?</string>
     <string name="flow_disabled">Turn on automatic memory to share or edit tasks automatically.</string>

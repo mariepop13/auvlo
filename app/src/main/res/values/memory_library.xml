@@ -68,7 +68,7 @@
     <string name="memory_start_interrupted">Memory start interrupted. Start again from Home.</string>
     <string name="memory_automatic_title">Automatic memory</string>
     <string name="memory_automatic_enable">Enable automatic memory</string>
-    <string name="memory_automatic_saved_by_joy">Saved by Auvie</string>
+    <string name="memory_automatic_saved_by_auvie">Saved by Auvie</string>
     <string name="memory_automatic_consent">Auvie can save short notes and tasks from your voice conversations on this phone without asking about each one. In future voice sessions started from Auvlo Home, the app can send ChatGPT excerpts from up to two Auvie-saved notes and two open Auvie-saved tasks. Your notes stay private. Sharing your own tasks requires separate permission. This does not store full transcripts. A manual selection takes priority for that session. Turn off automatic memory or pause the library to stop future automatic saving and sharing. This cannot take back text already sent.</string>
     <string name="memory_automatic_entry_saved">Memory saved on this phone.</string>
     <string name="memory_expanded_enable">Enable expanded memory</string>

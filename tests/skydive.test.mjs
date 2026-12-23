@@ -416,7 +416,7 @@ test('foreground label and completed text ink send the same private memory marke
   const {stream,calls} = await setup({skydive_open:() =>
     ({app:'org.example',stream_id:'a',foreground:true,ink:true}), skydive_frame:() => video(1)});
   await stream.next({video:true});
-  const text = 'JOY_MEMORY_V2 {"kind":"note","title":"Synthetic","text":"Three items."}';
+  const text = 'AUVLO_MEMORY_V2 {"kind":"note","title":"Synthetic","text":"Three items."}';
   const label = {type:'computer.label',text};
   const ink = {type:'computer.ink',tool:'text1',points:['5,8'],text};
   const sent = await stream.receive(commands(1,ready('label',label),ready('ink',ink)));
