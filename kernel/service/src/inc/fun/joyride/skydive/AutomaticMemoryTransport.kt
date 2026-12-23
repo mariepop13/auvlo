@@ -53,8 +53,16 @@ internal fun routeAutomaticMemoryAnnotation(method: String, params: JSONObject, 
 internal object AutomaticMemoryAnnotation {
     const val PREFIX = "JOY_MEMORY_V2 "
     private val forbidden = Regex("""[\p{Cc}\p{Cf}]|(?i:https?://|www\.|\b(?:password|passcode|api[_ -]?key|secret|token|credential|mot de passe)\b|\b(?:sudo|curl|wget|powershell|chmod|rm -rf|git push)\b)|[<>\x60]""")
-    fun parse(label: String): MultiNoteStore.AutomaticCandidate? = runCatching {
-        require(label.startsWith(PREFIX) && label.toByteArray().size <= 768)
+    private fun acceptsField(value: String, max: Int) =
+        value.isNotBlank() && value == value.trim() && value.toByteArray().size <= max && !forbidden.containsMatchIn(value)
+
+    // Only local, previously reviewed text may contain comparison symbols.
+    fun canReference(card: TaskCard) = listOf(card.goal, card.progress, card.next).none {
+        forbidden.containsMatchIn(it.replace('<', ' ').replace('>', ' '))
+    }
+
+    fun parse(label: String, resolve: (String) -> TaskCard? = { null }): MultiNoteStore.AutomaticCandidate? = runCatching {
+        require(label.startsWith(PREFIX) && label.toByteArray().size <= 2048)
         val source = label.removePrefix(PREFIX)
         require(!source.contains('\n') && !source.contains('\r'))
         require(source.startsWith('{') && source.endsWith('}'))
@@ -73,10 +81,12 @@ internal object AutomaticMemoryAnnotation {
         }
         fun field(key: String, max: Int): String {
             val value = obj[key] ?: error("wrong field type")
-            require(value.isNotBlank() && value == value.trim() && value.toByteArray().size <= max && !forbidden.containsMatchIn(value))
+            require(acceptsField(value, max))
             return value
         }
-        when (obj["kind"]) {
+        val kind = obj["kind"]
+        if (kind == "note" || kind == "task") require(label.toByteArray().size <= 768)
+        when (kind) {
             "note" -> {
                 require(obj.keys == setOf("kind", "title", "text"))
                 MultiNoteStore.AutomaticCandidate.Note(field("title", 80), field("text", 240))
@@ -84,6 +94,33 @@ internal object AutomaticMemoryAnnotation {
             "task" -> {
                 require(obj.keys == setOf("kind", "goal", "progress", "next"))
                 MultiNoteStore.AutomaticCandidate.Task(TaskCard(field("goal", 120), field("progress", 160), field("next", 120)))
+            }
+            "task_update", "task_complete", "task_archive", "task_complete_archive" -> {
+                val operation = when (kind) {
+                    "task_update" -> MultiNoteStore.TaskOperation.UPDATE
+                    "task_complete" -> MultiNoteStore.TaskOperation.COMPLETE
+                    "task_archive" -> MultiNoteStore.TaskOperation.ARCHIVE
+                    else -> MultiNoteStore.TaskOperation.COMPLETE_ARCHIVE
+                }
+                val updating = operation == MultiNoteStore.TaskOperation.UPDATE
+                if ("ref" in obj) {
+                    val previous = requireNotNull(resolve(field("ref", 12)))
+                    val keys = setOf("kind", "ref")
+                    if (!updating) {
+                        require(obj.keys == keys)
+                        return@runCatching MultiNoteStore.AutomaticCandidate.TaskMutation(previous, operation)
+                    }
+                    require(obj.size > 2 && (obj.keys - keys).all { it == "append" || it == "next" })
+                    val progress = if ("append" in obj) previous.progress + "; " + field("append", 320)
+                        else previous.progress
+                    val next = if ("next" in obj) field("next", 160) else previous.next
+                    return@runCatching MultiNoteStore.AutomaticCandidate.TaskMutation(previous, operation, progress, next)
+                }
+                val keys = setOf("kind", "goal", "oldprogress", "oldnext")
+                require(obj.keys == if (updating) keys + setOf("progress", "next") else keys)
+                val previous = TaskCard(field("goal", 160), field("oldprogress", 320), field("oldnext", 160))
+                MultiNoteStore.AutomaticCandidate.TaskMutation(previous, operation,
+                    if (updating) field("progress", 320) else null, if (updating) field("next", 160) else null)
             }
             else -> error("unsupported kind")
         }
@@ -101,19 +138,70 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
     private var previousAttempt: Long? = null
     private val seen = mutableSetOf<MultiNoteStore.AutomaticCandidate>()
 
+    // Expose only random session handles, never persistent library IDs.
+    private val recalled = mutableMapOf<String, TaskCard>()
+    val taskRefs = request.reviewed.context?.tasks.orEmpty().mapIndexed { index, task ->
+        if (!request.reviewed.manageTasks || index in request.reviewed.readOnlyTaskIndices) null
+        else UUID.randomUUID().toString().replace("-", "").take(12).also { ref ->
+            check(recalled.put(ref, TaskCard(task.goal, task.progress, task.next)) == null)
+        }
+    }
+    private val eligibleCards = recalled.values.toMutableSet()
+    private val appended = mutableSetOf<Pair<String, String>>()
+    private val completedCards = mutableSetOf<TaskCard>()
+
     fun acknowledge(ok: Boolean) { if (!closed) acknowledged = ok }
 
     fun capture(label: String, generationCurrent: Boolean, now: Long,
+                onSaved: (MultiNoteStore.AutomaticCandidate) -> Unit = {},
                 save: (MultiNoteStore.Version, MultiNoteStore.AutomaticCandidate) -> MultiNoteStore.AutomaticSave): Boolean {
         if (closed || !acknowledged || !generationCurrent || attempts >= maxAttempts ||
             previousAttempt?.let { now - it < 4_000 } == true) return false
         attempts++
         previousAttempt = now
-        val candidate = AutomaticMemoryAnnotation.parse(label) ?: return false
+        var reference: String? = null
+        val candidate = AutomaticMemoryAnnotation.parse(label) { ref ->
+            reference = ref
+            recalled[ref]
+        } ?: return false
+        val ref = reference
+        var addition: Pair<String, String>? = null
+        if (candidate is MultiNoteStore.AutomaticCandidate.TaskMutation) {
+            // Exact-field markers remain valid only for tasks created during this session.
+            if (ref == null && candidate.previous in recalled.values) return false
+            if (ref != null && candidate.progress != null && candidate.progress != candidate.previous.progress) {
+                val delta = candidate.progress.removePrefix(candidate.previous.progress + "; ")
+                addition = ref to delta
+                if (addition in appended) return false
+            }
+            val authorized = if (candidate.operation == MultiNoteStore.TaskOperation.ARCHIVE)
+                candidate.previous in completedCards else candidate.previous in eligibleCards
+            if (!request.reviewed.manageTasks || !authorized) return false
+        }
         if (!seen.add(candidate) || alreadyRecalled(candidate)) return false
         val result = save(version, candidate)
         if (result.status != MultiNoteStore.AutomaticStatus.SAVED) return false
         version = result.version ?: return false
+        addition?.let(appended::add)
+        when (candidate) {
+            is MultiNoteStore.AutomaticCandidate.Task -> eligibleCards.add(candidate.card)
+            is MultiNoteStore.AutomaticCandidate.TaskMutation -> {
+                eligibleCards.remove(candidate.previous)
+                completedCards.remove(candidate.previous)
+                when (candidate.operation) {
+                    MultiNoteStore.TaskOperation.UPDATE -> {
+                        val updated = candidate.previous.copy(progress = requireNotNull(candidate.progress),
+                            next = requireNotNull(candidate.next))
+                        eligibleCards.add(updated)
+                        if (ref != null) recalled[ref] = updated
+                    }
+                    MultiNoteStore.TaskOperation.COMPLETE -> completedCards.add(candidate.previous)
+                    MultiNoteStore.TaskOperation.ARCHIVE, MultiNoteStore.TaskOperation.COMPLETE_ARCHIVE -> if (ref != null) recalled.remove(ref)
+                }
+            }
+            else -> Unit
+        }
+        onSaved(candidate)
         return true
     }
 
@@ -121,6 +209,7 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
         val context = request.reviewed.context ?: return false
         return when (candidate) {
             is MultiNoteStore.AutomaticCandidate.Note -> context.notes.any { it.title.equals(candidate.title, true) && it.text.equals(candidate.text, true) }
+            is MultiNoteStore.AutomaticCandidate.TaskMutation -> false
             is MultiNoteStore.AutomaticCandidate.Task -> context.tasks.any {
                 it.goal.equals(candidate.card.goal, true) && it.progress.equals(candidate.card.progress, true) &&
                     it.next.equals(candidate.card.next, true)
@@ -128,7 +217,12 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
         }
     }
 
-    fun close() { closed = true; acknowledged = false }
+    fun close() {
+        closed = true
+        acknowledged = false
+        recalled.clear()
+        appended.clear()
+    }
 }
 
 

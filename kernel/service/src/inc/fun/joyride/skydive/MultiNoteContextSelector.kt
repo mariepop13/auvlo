@@ -24,7 +24,8 @@ internal object MultiNoteContextSelector {
         val tasks: List<TaskExcerpt>, val serialized: String)
 
     data class AutomaticSelection(val version: MultiNoteStore.Version, val request: Request?, val context: Context?,
-        val expanded: Boolean = false)
+        val expanded: Boolean = false, val manageTasks: Boolean = false,
+        val readOnlyTaskIndices: List<Int> = emptyList())
 
     fun automaticSelection(store: MultiNoteStore, scope: Scope): AutomaticSelection? {
         val state = store.contextState(scope.account, scope.space) ?: return null
@@ -49,7 +50,7 @@ internal object MultiNoteContextSelector {
         val maxTasks = if (expanded) EXPANDED_MAX_TASKS else MAX_PER_KIND
         val maxBytes = if (expanded) EXPANDED_PAYLOAD_BYTES else MAX_PAYLOAD_BYTES
         val tasks = state.tasks.asSequence()
-            .filter { it.automatic && !it.value.archived && it.value.status != MultiNoteStore.Status.DONE }
+            .filter { (it.automatic || state.shareManualTasks) && !it.value.archived && it.value.status != MultiNoteStore.Status.DONE }
             .sortedWith(compareByDescending<MultiNoteStore.Entry<MultiNoteStore.Task>> {
                 it.value.status == MultiNoteStore.Status.ACTIVE
             }.thenByDescending { it.value.pinned }.thenByDescending { it.updated }.thenBy { it.id.toString() })
@@ -72,7 +73,13 @@ internal object MultiNoteContextSelector {
             request = proposed
             context = fit
         }
-        return AutomaticSelection(state.version, request.takeIf { context != null }, context, expanded)
+        val readOnly = request.taskIds.indices.filter { index ->
+            val entry = state.tasks.single { it.id == request.taskIds[index] }
+            (!entry.automatic && !state.manageManualTasks) ||
+                !AutomaticMemoryAnnotation.canReference(entry.value.card)
+        }
+        return AutomaticSelection(state.version, request.takeIf { context != null }, context, expanded,
+            state.taskManagementEnabled, readOnly)
     }
 
     fun fromStore(store: MultiNoteStore, request: Request): Context? {

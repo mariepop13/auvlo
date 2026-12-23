@@ -39,6 +39,20 @@ account while the marker remains. A failed marker write blocks access in the
 current process; persistent recovery cannot be guaranteed if storage itself is
 unwritable. Sign-out still clears the login even if local cleanup reports failure.
 
+## Review before starting from Home
+
+In Memory Preview, Start opens the session review. Library and Settings also
+link to this review through Home. Automatic shows the exact scoped excerpts
+and task permissions. Choose items opens a read-only picker for one session.
+Without memory skips all library entries, the original card and test data.
+The separate original card or developer sample appears only when applicable.
+Every mode needs a final start action. A changed selection is rejected before
+launch. The app does not persist the review across activity recreation.
+
+Library has All, Pinned and Archived filters. Archive suggestions appear
+only when there are candidates. Settings separates automatic recall, task
+editing, session limits, and destructive local data actions.
+
 ## Use in one Joy voice session
 
 Choose up to two notes and two open tasks (at most one ACTIVE), review the
@@ -96,7 +110,7 @@ older build; preserve the local data and continue with a compatible reader.
 ## Expanded automatic memory and local review
 
 A separate explicit opt-in enables expanded automatic memory: a startup recap
-of at most six Joy-saved notes and four open Joy-saved tasks, with an aggregate
+of at most six Joy-saved notes and four open eligible tasks, with an aggregate
 6,144 UTF-8 byte bound, and up to twelve attempted candidates in an active
 session (at least four seconds apart). Standard automatic memory remains at two
 notes, two open tasks, a 2,048-byte bound, and four attempts. Manual context
@@ -110,3 +124,44 @@ review the exact entries before archiving a suggestion. This is reversible and
 never automatically deletes information, modifies pinned or active tasks, or
 resurrects an archived duplicate. Archived entries still count against local
 storage quotas; archiving helps organize recall rather than freeing space.
+
+
+## Manual tasks
+
+Both permissions default to off. In Memory settings, enable Automatic memory
+and Read my manual tasks to include open manual tasks in the same
+bounded recap as Joy tasks. Manual notes remain excluded. The recap may be
+partial. Start a new Home session after changing permissions.
+
+Edit my manual tasks requires sharing and Edit tasks Joy saved.
+Revoking either turns manual editing off. Disabling automatic memory clears
+both permissions. Manual tasks retain their origin after an update.
+Eligible recalled tasks get random references for this session only.
+Joy can update or complete a task like `Budget < 100 $` without copying its
+text. The phone appends new progress locally and filters new text as before.
+Read-only tasks have no reference. Tasks created in the same session still
+use exact field matching. No permanent task ID is sent.
+Selected context still has no writeback. Older files need no conversion.
+
+## Joy task management
+
+A separate default-off consent allows Joy to update the progress and next step
+of its own open tasks, mark them complete, and archive completed tasks on an
+explicit request. Existing automatic-memory consent does not enable mutation.
+Pausing or disabling memory prevents mutation; disabling automatic memory
+also clears task-management consent. Only tasks delivered in the current
+scoped startup recap or created successfully in the same live session are
+eligible. Without the extra permissions above, manual tasks stay private. Ambiguous, unrecognized, stale, and already archived tasks
+are rejected. The exact previous task fields, current account/space, store
+version, session receipt and generation are rechecked before saving.
+
+Progress updates preserve earlier progress (append a concise new fact within
+the bounded card); the next step can change to reflect the user's stated
+plan. Completing a task preserves its description, and pinned tasks may be
+completed but not archived by Joy. Archiving marks a completed task hidden
+without deleting it; restore it from the local library if needed. No action
+authorizes device control. Joy may misinterpret a statement, so review and
+correct any affected entry. The model is instructed to act only on clear
+current-session user statements, and to ask instead of guessing an ambiguous
+task. This does not prove the user's actual words independently. No additional
+service, credentials or transcript storage is introduced.

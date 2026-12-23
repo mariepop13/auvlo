@@ -52,6 +52,9 @@ class SkydiveForeground : android.app.Service() {
     internal var automaticMemoryRequired = false
         private set
     internal val expandedAutomaticMemory get() = automaticCapture?.request?.reviewed?.expanded == true
+    internal val automaticTaskManagement get() = automaticCapture?.request?.reviewed?.manageTasks == true
+    internal val taskRefs get() = automaticCapture?.taskRefs.orEmpty()
+    internal val readOnlyTaskIndices get() = automaticCapture?.request?.reviewed?.readOnlyTaskIndices.orEmpty()
     internal var suppressMemory = false
         private set
     @Volatile private var automaticMemory: SelectedMemoryTransport<AutomaticMemoryBroker.Request>? = null
@@ -405,7 +408,15 @@ class SkydiveForeground : android.app.Service() {
         val scope = capture.request.scope
         fun current() = active === this && sessionReady && microphone != null &&
             automaticCapture === capture && inputGeneration == generation
-        val saved = capture.capture(label, current(), SystemClock.elapsedRealtime()) { version, candidate ->
+        return capture.capture(label, current(), SystemClock.elapsedRealtime(), onSaved = { candidate ->
+            val message = if (candidate is MultiNoteStore.AutomaticCandidate.TaskMutation) when (candidate.operation) {
+                MultiNoteStore.TaskOperation.UPDATE -> R.string.memory_automatic_task_updated
+                MultiNoteStore.TaskOperation.COMPLETE -> R.string.memory_automatic_task_completed
+                MultiNoteStore.TaskOperation.ARCHIVE -> R.string.memory_automatic_task_archived
+                MultiNoteStore.TaskOperation.COMPLETE_ARCHIVE -> R.string.memory_automatic_task_completed_archived
+            } else R.string.memory_automatic_entry_saved
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+        }) { version, candidate ->
             var result = MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.REJECTED, null)
             MultiNoteStore.withAuthorizedProbe(this, scope.account, MultiNoteStore.GENERAL) { store ->
                 result = store.applyAutomaticCandidate(scope.account, scope.space, version, candidate, ::current)
@@ -413,8 +424,6 @@ class SkydiveForeground : android.app.Service() {
             }
             result
         }
-        if (saved) Toast.makeText(this, R.string.memory_automatic_entry_saved, Toast.LENGTH_SHORT).show()
-        return saved
     }
 
     fun dispatch(method: String, p: JSONObject, done: (Boolean) -> Unit) {

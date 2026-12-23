@@ -1,0 +1,6 @@
+<resources>
+    <string name="memory_automatic_task_updated">Task updated on this phone.</string>
+    <string name="memory_automatic_task_completed">Task completed on this phone.</string>
+    <string name="memory_automatic_task_archived">Task archived on this phone.</string>
+    <string name="memory_automatic_task_completed_archived">Task completed and archived on this phone.</string>
+</resources>

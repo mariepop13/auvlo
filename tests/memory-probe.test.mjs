@@ -10,7 +10,7 @@ const source = ['commands','android','session','peer'].map(name =>
     read(name + '.mjs').split('\n').filter(line => !line.startsWith('import '))
       .map(line => line.replace(/^export /, '')).join('\n')).join('\n');
 
-function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, expanded = false, resolveSelection} = {}) {
+function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, expanded = false, manageTasks = false, readOnlyTasks = [], taskRefs = [], resolveSelection} = {}) {
     const sent = [], results = [], endings = [];
     const nonces = [];
     let ready = 0;
@@ -27,7 +27,7 @@ function peer({enabled = false, callback = false, task = '', card = false, selec
     const native = (type, value) => vm.runInContext(
         'receiveNative(' + JSON.stringify({type, value}) + ').catch(finish)', context);
     const event = value => native('event', JSON.stringify(value));
-    const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded});
+    const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
     const created = () => event({type:'session.created', session:{id:'fixture'}});
     const receipt = message => event({type:'input.accepted', delivery:'inference_transport',
         client_event_id:message.event_id, submission_id:message.submission_id});
@@ -115,6 +115,31 @@ test('malformed real cards never send or retry', async () => {
 const v2Nonce = 'a1234321-1234-1234-1234-123456789abc';
 const v2Value = JSON.stringify({schema:'joyride.local_reference.v1',trust:'untrusted',usage:'reference_only',
     notes:[{title:'Synthetic',text:'Historical context only'}],tasks:[]});
+test('automatic task refs respect recap order and never expose read-only handles', async () => {
+    const tasks = ['Budget < 100 $', 'Budget 100 $'].map(goal => ({goal, progress:'Started', next:'Review'}));
+    const payload = JSON.stringify({...JSON.parse(v2Value), tasks});
+    const p = peer({selection:true, automatic:true, manageTasks:true, readOnlyTasks:[1],
+        taskRefs:['1234abcd1234','9876dcba9876'], resolveSelection:()=>payload});
+    await p.start(); await p.created();
+    const delivery = p.native('selected-memory',v2Nonce);
+    assert.ok(p.sent[0].text.includes('["1234abcd1234",null]'));
+    assert.ok(!p.sent[0].text.includes('9876dcba9876'));
+    assert.ok(p.sent[0].text.endsWith(payload));
+    await p.receipt(p.sent[0]); await delivery;
+    p.stop();
+});
+
+test('automatic session identifies read-only tasks and explains limited visibility', async () => {
+    const payload = JSON.stringify({...JSON.parse(v2Value),tasks:[{goal:'Seed',progress:'Started',next:'Review'}]});
+    const p = peer({selection:true, automatic:true, manageTasks:true, readOnlyTasks:[0], resolveSelection:()=>payload});
+    await p.start(); await p.created();
+    const delivery = p.native('selected-memory',v2Nonce);
+    assert.match(p.sent[0].text, /Never assume the list is complete/);
+    assert.match(p.sent[0].text, /Read-only tasks .*: 1\./);
+    await p.receipt(p.sent[0]); await delivery;
+    p.stop();
+});
+
 test('selected context uses existing append once; the nonce stays outside the transmitted message', async () => {
     const p = peer({selection:true, enabled:true, callback:true, card:true, resolveSelection:token =>
         token === v2Nonce ? v2Value : ''});
@@ -216,4 +241,26 @@ test('expanded automatic consent alone raises recap to six notes and four tasks'
     assert.deepEqual(p.sent,[]);
     assert.deepEqual(p.results,[[v2Nonce,false]]);
     p.stop();
+});
+
+test('task-management instructions require automatic mode and fit with an expanded near-cap recap', async () => {
+    const selection = JSON.parse(v2Value);
+    selection.notes=Array.from({length:6},(_,i)=>({title:'Note '+i,text:String.fromCharCode(92).repeat(260)}));
+    selection.tasks=Array.from({length:4},(_,i)=>({goal:'Goal '+i,progress:String.fromCharCode(92).repeat(183),next:String.fromCharCode(92).repeat(130)}));
+    const source=JSON.stringify(selection);
+    assert.ok(Buffer.byteLength(source)>6050 && Buffer.byteLength(source)<=6144);
+    for (const [automatic,manageTasks,payload,expected] of [
+        [false,true,v2Value,false], [true,false,v2Value,false], [true,true,source,true],
+    ]) {
+        const p=peer({selection:true,automatic,expanded:true,manageTasks,taskRefs:["aaaaaaaaaaaa","bbbbbbbbbbbb","cccccccccccc","dddddddddddd"],resolveSelection:()=>payload});
+        await p.start(); await p.created();
+        const delivery=p.native('selected-memory',v2Nonce);
+        assert.equal(p.sent.length,1);
+        assert.equal(p.sent[0].text.includes('task_complete_archive'),expected);
+        assert.ok(p.sent[0].text.length<=8192);
+        assert.ok(p.sent[0].text.endsWith(payload));
+        await p.receipt(p.sent[0]); await delivery;
+        assert.deepEqual(p.results,[[v2Nonce,true]]);
+        p.stop();
+    }
 });
