@@ -1,4 +1,4 @@
-# Contributing to this Joyride fork
+# Contributing to Auvlo
 
 ## Branches and review
 

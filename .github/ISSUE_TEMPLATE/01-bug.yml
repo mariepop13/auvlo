@@ -1,12 +1,12 @@
 name: Bug report
-description: Report a problem with installation, setup, or a Joyride session.
+description: Report a problem with installation, setup, or an Auvlo session.
 body:
   - type: markdown
     attributes:
       value: |
-        Joyride requires Android 13 or later. Check the [latest release](https://github.com/fundotinc/joyride/releases/latest) and [existing issues](https://github.com/fundotinc/joyride/issues) first.
+        Auvlo requires Android 13 or later. Check the [setup guide](https://github.com/mariepop13/joyride#get-started) and existing reports in this fork first.
 
-        If Google Play Protect blocked installation, please add your details to [#34](https://github.com/fundotinc/joyride/issues/34).
+        Include your build name and whether you used the inner or outer display on a foldable.
   - type: input
     id: phone
     attributes:
@@ -24,8 +24,8 @@ body:
   - type: input
     id: joyride
     attributes:
-      label: Joyride version
-      description: If installation failed, use the version on the download page.
+      label: Auvlo version
+      description: Provide the version or commit and the build you used.
       placeholder: "0.1.27"
     validations:
       required: true
@@ -37,6 +37,6 @@ body:
         Tell us what you did, what you expected, and what happened. Include the exact error message if you saw one.
 
         This report is public. Leave out sign-in links, codes, and personal details. Check screenshots before attaching them.
-      placeholder: I tapped Start and approved screen sharing. Joyride returned to the home screen and showed “Session declined or interrupted.”
+      placeholder: I tapped Start and approved screen sharing. Auvlo returned to the home screen and showed “Session declined or interrupted.”
     validations:
       required: true
