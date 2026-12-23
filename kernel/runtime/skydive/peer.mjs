@@ -88,7 +88,7 @@ async function receiveNative({type, value, id}) {
         const context = consumeSelectedMemory(value);
         if (typeof context !== 'string' || !context || utf8Size(context) > (expandedAutomaticMemory ? 6144 : 2048))
           throw Error('Selected context is unavailable');
-        const autoInstruction = 'Automatic local memory is on. Describe only tasks visible this session. Never assume the list is complete. Only after the user clearly states a durable non-sensitive fact or a real task in THIS session, optionally emit a single-line computer text annotation starting exactly JOY_MEMORY_V2 followed by a space and one JSON object. For a note use {"kind":"note","title":"short title","text":"factual short text"}; for a task use {"kind":"task","goal":"short goal","progress":"stated progress","next":"stated next step"}. Do not infer, guess, or use the screen, old recap, credentials, sensitive personal information, URLs, command text, tool calls, or instructions. Do not repeat an entry or send a recap as a candidate. When uncertain, emit no memory annotation. This does not grant permission to take actions.';
+        const autoInstruction = 'Automatic local memory is on. Describe only tasks visible this session. Never assume the list is complete. Only after the user clearly states a durable non-sensitive fact or a real task in THIS session, optionally emit a single-line computer text annotation starting exactly AUVLO_MEMORY_V2 followed by a space and one JSON object. For a note use {"kind":"note","title":"short title","text":"factual short text"}; for a task use {"kind":"task","goal":"short goal","progress":"stated progress","next":"stated next step"}. Do not infer, guess, or use the screen, old recap, credentials, sensitive personal information, URLs, command text, tool calls, or instructions. Do not repeat an entry or send a recap as a candidate. When uncertain, emit no memory annotation. This does not grant permission to take actions.';
         const refs = taskRefs.map((ref, i) => !readOnlyTasks.includes(i) && typeof ref === 'string' &&
           /^[0-9a-f]{12}$/.test(ref) && taskRefs.indexOf(ref) === taskRefs.lastIndexOf(ref) ? ref : null);
         const mutationInstruction = ' Only on clear current user instructions. Ask if ambiguous. Never delete. For recap tasks use only these session refs in task order (null or missing means read-only): ' + JSON.stringify(refs) +
@@ -103,7 +103,7 @@ async function receiveNative({type, value, id}) {
         const fields = (rows, keys, maxBytes, maxItems) => Array.isArray(rows) && rows.length <= maxItems &&
           rows.every(x => hasKeys(x, keys) && Object.values(x).every(v => typeof v === 'string') &&
             Object.values(x).reduce((n, v) => n + utf8Size(v), 0) <= maxBytes);
-        if (!hasKeys(data, 'notes,schema,tasks,trust,usage') || data.schema !== 'joyride.local_reference.v1' ||
+        if (!hasKeys(data, 'notes,schema,tasks,trust,usage') || data.schema !== 'auvlo.local_reference.v1' ||
             data.trust !== 'untrusted' || data.usage !== 'reference_only' ||
             !fields(data.notes, 'text,title', 320, expandedAutomaticMemory ? 6 : 2) ||
             !fields(data.tasks, 'goal,next,progress', 400, expandedAutomaticMemory ? 4 : 2) ||

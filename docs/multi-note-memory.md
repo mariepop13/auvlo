@@ -1,7 +1,7 @@
 # Multi-note memory and selected session context
 
 The Memory Library uses an application-private, no-backup v2 store in the
-Memory Probe build. The ordinary unselected Joy start retains its existing
+Auvlo Memory Preview build. The ordinary unselected Auvie start retains its existing
 single-card behavior.
 
 A store is scoped to a verified account and a local space. It separates notes
@@ -19,14 +19,14 @@ v2 marker so that importing again cannot restore cleared entries. No automatic f
 stale or unavailable. The ordinary v1 path is separate.
 
 Updates use a process-local lock and a checked epoch/revision; simultaneous
-external-process writers are not supported. Manual edits can change v2 content. With automatic memory enabled, Joy may
+external-process writers are not supported. Manual edits can change v2 content. With automatic memory enabled, Auvie may
 add bounded candidates. The manually selected transport does not request
-annotations or save anything Joy says or does.
+annotations or save anything Auvie says or does.
 
 The Memory Library preview now exposes General from the idle menu of the exact
 Memory Probe package only. It requests explicit library opt-in, copies a valid
 existing card once, and clearly distinguishes local library edits from the
-original card still used by Joy. General is the sole accessible v2 space; its
+original card still used by Auvie. General is the sole accessible v2 space; its
 data and temporary writes are removed for the verified outgoing account on
 explicit account change or sign-out. Both original and synthetic memories still
 follow their existing sign-out cleanup. Clear library affects only v2, retaining
@@ -53,15 +53,15 @@ Library has All, Pinned and Archived filters. Archive suggestions appear
 only when there are candidates. Settings separates automatic recall, task
 editing, session limits, and destructive local data actions.
 
-## Use in one Joy voice session
+## Use in one Auvie voice session
 
 Choose up to two notes and two open tasks (at most one ACTIVE), review the
 exact offered excerpts, and explicitly start the selected voice session.
-Only these excerpts leave the device, via Joy's existing typed input channel.
+Only these excerpts leave the device, via Auvie's existing typed input channel.
 Notes have at most 320 UTF-8 bytes of excerpt fields, tasks at most 400, and the
 complete structured selection at most 2,048 UTF-8 bytes. Tags, IDs, account,
 and all unselected library content are excluded. This is untrusted historical
-reference, not permission for Joy to act. No new API or credentials are used.
+reference, not permission for Auvie to act. No new API or credentials are used.
 
 The selection is held in process memory and bound to General, the current
 account, and the exact store epoch/revision and entry IDs. The screen-share
@@ -80,7 +80,7 @@ review a fresh selection rather than retrying it in place.
 ## Automatic memory in the preview
 
 Automatic memory is off by default. A single separate opt-in covers local
-Joy-saved entries and the bounded startup recap of eligible Joy-saved entries.
+Auvie-saved entries and the bounded startup recap of eligible Auvie-saved entries.
 A deliberate Home voice Start activates it; widget, quick tile, and reconnect
 do not. Manual selected context wins for that session and has no writeback.
 Start without memory skips both library and legacy memory. A no-memory session uses the ordinary non-memory device-action protections.
@@ -94,15 +94,15 @@ retry after Stop, return to the network, invalidation, or a missing receipt.
 No raw transcript, camera content, or new API is requested or stored by this
 feature. The annotation is not painted as raw text over the user's apps.
 
-Joy is instructed to use only facts and tasks the user clearly states in the
+Auvie is instructed to use only facts and tasks the user clearly states in the
 current session. The app cannot independently prove a spoken user turn or
 guarantee that a candidate is accurate or free of sensitive information, so
-review the Joy-saved entries in the library and exclude or remove any that are
+review the Auvie-saved entries in the library and exclude or remove any that are
 wrong. The app does not force a final annotation when a session ends; a candidate
 that has not been received before Stop is not saved.
 
 The new reader accepts the previous local library schema. Once opt-in or
-Joy provenance has been recorded, an older strict APK may reject that library.
+Auvie provenance has been recorded, an older strict APK may reject that library.
 Turning automatic memory off stops capture and recap but does not remove
 provenance. Existing consent is not expanded silently. Do not blindly downgrade the APK or reset the library to repair an
 older build; preserve the local data and continue with a compatible reader.
@@ -110,7 +110,7 @@ older build; preserve the local data and continue with a compatible reader.
 ## Expanded automatic memory and local review
 
 A separate explicit opt-in enables expanded automatic memory: a startup recap
-of at most six Joy-saved notes and four open eligible tasks, with an aggregate
+of at most six Auvie-saved notes and four open eligible tasks, with an aggregate
 6,144 UTF-8 byte bound, and up to twelve attempted candidates in an active
 session (at least four seconds apart). Standard automatic memory remains at two
 notes, two open tasks, a 2,048-byte bound, and four attempts. Manual context
@@ -130,22 +130,22 @@ storage quotas; archiving helps organize recall rather than freeing space.
 
 Both permissions default to off. In Memory settings, enable Automatic memory
 and Read my manual tasks to include open manual tasks in the same
-bounded recap as Joy tasks. Manual notes remain excluded. The recap may be
+bounded recap as Auvie tasks. Manual notes remain excluded. The recap may be
 partial. Start a new Home session after changing permissions.
 
-Edit my manual tasks requires sharing and Edit tasks Joy saved.
+Edit my manual tasks requires sharing and Edit tasks Auvie saved.
 Revoking either turns manual editing off. Disabling automatic memory clears
 both permissions. Manual tasks retain their origin after an update.
 Eligible recalled tasks get random references for this session only.
-Joy can update or complete a task like `Budget < 100 $` without copying its
+Auvie can update or complete a task like `Budget < 100 $` without copying its
 text. The phone appends new progress locally and filters new text as before.
 Read-only tasks have no reference. Tasks created in the same session still
 use exact field matching. No permanent task ID is sent.
 Selected context still has no writeback. Older files need no conversion.
 
-## Joy task management
+## Auvie task management
 
-A separate default-off consent allows Joy to update the progress and next step
+A separate default-off consent allows Auvie to update the progress and next step
 of its own open tasks, mark them complete, and archive completed tasks on an
 explicit request. Existing automatic-memory consent does not enable mutation.
 Pausing or disabling memory prevents mutation; disabling automatic memory
@@ -158,9 +158,9 @@ version, session receipt and generation are rechecked before saving.
 Progress updates preserve earlier progress (append a concise new fact within
 the bounded card); the next step can change to reflect the user's stated
 plan. Completing a task preserves its description, and pinned tasks may be
-completed but not archived by Joy. Archiving marks a completed task hidden
+completed but not archived by Auvie. Archiving marks a completed task hidden
 without deleting it; restore it from the local library if needed. No action
-authorizes device control. Joy may misinterpret a statement, so review and
+authorizes device control. Auvie may misinterpret a statement, so review and
 correct any affected entry. The model is instructed to act only on clear
 current-session user statements, and to ask instead of guessing an ambiguous
 task. This does not prove the user's actual words independently. No additional

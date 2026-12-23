@@ -117,7 +117,7 @@ test('malformed real cards never send or retry', async () => {
 });
 
 const v2Nonce = 'a1234321-1234-1234-1234-123456789abc';
-const v2Value = JSON.stringify({schema:'joyride.local_reference.v1',trust:'untrusted',usage:'reference_only',
+const v2Value = JSON.stringify({schema:'auvlo.local_reference.v1',trust:'untrusted',usage:'reference_only',
     notes:[{title:'Synthetic',text:'Historical context only'}],tasks:[]});
 test('automatic task refs respect recap order and never expose read-only handles', async () => {
     const tasks = ['Budget < 100 $', 'Budget 100 $'].map(goal => ({goal, progress:'Started', next:'Review'}));
@@ -199,7 +199,7 @@ test('automatic memory sends only a bounded setup once, even when no notes are e
     await p.start(); await p.created();
     const delivery=p.native('selected-memory',v2Nonce);
     assert.equal(p.sent.length,1);
-    assert.match(p.sent[0].text,/Automatic local memory.*JOY_MEMORY_V2/);
+    assert.match(p.sent[0].text,/Automatic local memory.*AUVLO_MEMORY_V2/);
     assert.doesNotMatch(p.sent[0].text,/Local reference JSON|MEMORY_CARD_V1/);
     await p.native('selected-memory',v2Nonce);
     await p.receipt(p.sent[0]); await delivery;

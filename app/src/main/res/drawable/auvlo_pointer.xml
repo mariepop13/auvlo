@@ -1,0 +1,10 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item><inset android:drawable="@drawable/auvlo_manta" android:insetLeft="11%" android:insetTop="2%" android:insetRight="3%" android:insetBottom="12%" /></item>
+    <item>
+        <vector android:width="44dp" android:height="44dp" android:viewportWidth="100" android:viewportHeight="100">
+            <!-- Same 4dp anchor used by SkydivePointer for pulse, rotation, and destination. -->
+            <path android:fillColor="#73F7FF" android:strokeColor="#053242" android:strokeWidth="2.7"
+                android:pathData="M9.0909 4.3909L13.7909 9.0909L9.0909 13.7909L4.3909 9.0909Z" />
+        </vector>
+    </item>
+</layer-list>
