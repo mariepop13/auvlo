@@ -101,8 +101,7 @@ class MainActivity : ComponentActivity() {
             setOnApplyWindowInsetsListener { v, insets ->
                 val safe = insets.getInsets(WindowInsets.Type.systemBars() or
                     WindowInsets.Type.displayCutout() or WindowInsets.Type.ime())
-                val pad = ((windowManager.currentWindowMetrics.bounds.width() - safe.left - safe.right - dp(520)) / 2).coerceAtLeast(0)
-                v.setPadding(safe.left + pad, safe.top, safe.right + pad, safe.bottom)
+                v.applyPageInsets(windowManager.currentWindowMetrics.bounds.width(), safe)
                 insets
             }
         }
@@ -686,11 +685,7 @@ class MainActivity : ComponentActivity() {
         val danger = 0xfff6aba5.toInt()
         val canUse = { page == destination && canUsePreviewNavigation() }
         setBackgroundColor(base)
-        val body = LinearLayout(this@MainActivity).apply {
-            orientation = LinearLayout.VERTICAL
-            val margin = maxOf(16, (resources.configuration.screenWidthDp - 520) / 2)
-            setPadding(dp(margin), dp(4), dp(margin), dp(16))
-        }
+        val body = this@MainActivity.settingsBody()
         fun ripple() = android.graphics.drawable.RippleDrawable(
             android.content.res.ColorStateList.valueOf(0x2662dbeb),
             android.graphics.drawable.StateListDrawable().apply {
@@ -793,23 +788,14 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             caption(R.string.memory_nav_session)
-            body.addView(Switch(this@MainActivity).apply {
-                setText(R.string.discreet_cursor)
-                textSize = 16f
+            body.addView(this@MainActivity.cursorSwitch(secondary).apply {
                 setTextColor(ink)
                 val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
                 thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, secondary))
                 trackTintList = android.content.res.ColorStateList(states,
                     intArrayOf(0xff267781.toInt(), outline))
-                compoundDrawablePadding = dp(12)
-                setCompoundDrawablesRelative(glyph(R.drawable.ic_preview_settings_cursor), null, null, null)
                 background = ripple()
                 isChecked = setup.getBoolean(DiscreetCursorIdle.PREF_KEY, false)
-                minHeight = dp(48)
-                minimumHeight = dp(48)
-                filterTouchesWhenObscured = true
-                gravity = Gravity.START or Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(5), dp(4), dp(5))
                 setOnCheckedChangeListener { _, checked ->
                     if (canUse()) setup.edit().putBoolean(DiscreetCursorIdle.PREF_KEY, checked).apply()
                 }
