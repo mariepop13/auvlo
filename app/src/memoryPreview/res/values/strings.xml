@@ -1,4 +1,4 @@
 <resources>
-    <string name="app_name" translatable="false">Joyride Memory Probe</string>
-    <string name="controls_name">Joyride Memory Probe</string>
+    <string name="app_name" translatable="false">Auvlo Memory Preview</string>
+    <string name="controls_name">Auvlo Memory Preview</string>
 </resources>
