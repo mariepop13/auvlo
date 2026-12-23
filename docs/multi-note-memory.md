@@ -39,6 +39,20 @@ account while the marker remains. A failed marker write blocks access in the
 current process; persistent recovery cannot be guaranteed if storage itself is
 unwritable. Sign-out still clears the login even if local cleanup reports failure.
 
+## Review before starting from Home
+
+In Memory Preview, Start opens the session review. Library and Settings also
+link to this review through Home. Automatic shows the exact scoped excerpts
+and task permissions. Choose items opens a read-only picker for one session.
+Without memory skips all library entries, the original card and test data.
+The separate original card or developer sample appears only when applicable.
+Every mode needs a final start action. A changed selection is rejected before
+launch. The app does not persist the review across activity recreation.
+
+Library has All, Pinned and Archived filters. Archive suggestions appear
+only when there are candidates. Settings separates automatic recall, task
+editing, session limits, and destructive local data actions.
+
 ## Use in one Joy voice session
 
 Choose up to two notes and two open tasks (at most one ACTIVE), review the

@@ -77,13 +77,7 @@ class MainActivity : ComponentActivity() {
     private var accessDenied = false
     private var widgetStart = false
     private var offerWidget = false
-    private var stagedMemorySelection: MultiNoteContextSelector.Request? = null
-    private sealed interface MemoryStart {
-        data class Manual(val request: MultiNoteContextSelector.Request) : MemoryStart
-        data class Automatic(val scope: MultiNoteContextSelector.Scope,
-            val version: MultiNoteStore.Version) : MemoryStart
-        data object Suppress : MemoryStart
-    }
+    private var memoryUi: MemoryLibraryUi? = null
     private var pendingMemoryStart: MemoryStart? = null
     private var pendingStart = false
         set(value) {
@@ -620,21 +614,21 @@ class MainActivity : ComponentActivity() {
         MemoryProbeResume.eligible(this) && login.signedIn && !accessDenied && !awaitingLogin &&
             !live && !pendingStart && !signing
 
-    private fun openMemoryLibrary() {
+    private fun openMemoryLibrary() = openMemoryFlow(start = false)
+
+    private fun openMemoryFlow(start: Boolean) {
         if (!canUseMemoryLibrary()) return
         if (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) == null) {
             Toast.makeText(this, R.string.task_card_scope_missing, Toast.LENGTH_LONG).show()
             return
         }
-        MemoryLibraryUi(this, ::canUseMemoryLibrary, sessionActions = ::addLibrarySessionMemory,
-            queuedSelection = { validStagedSelection() },
-            stageSelection = { request ->
-                if (!canUseMemoryLibrary() || (request != null && !memorySelectionIsCurrent(request))) false
-                else {
-                    stagedMemorySelection = request
-                    true
-                }
-            }).show()
+        memoryUi?.dismiss()
+        val ui = MemoryLibraryUi(this, ::canUseMemoryLibrary, sessionActions = ::addLibrarySessionMemory,
+            launch = { choice ->
+                if (canUseMemoryLibrary()) startVoice(choice)
+            })
+        memoryUi = ui
+        if (start) ui.showHome() else ui.show()
     }
 
     private fun addLibrarySessionMemory(add: (Int, () -> Unit) -> Unit, afterChange: () -> Unit) {
@@ -830,7 +824,8 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun eraseLocalMemoryForAccountChange(): Boolean {
-        stagedMemorySelection = null
+        memoryUi?.dismiss()
+        memoryUi = null
         pendingMemoryStart = null
         return MultiNoteStore.erasePreviewOnAccountChange(this) {
             val cardErased = TaskMemoryAccess.erase(this)
@@ -842,80 +837,9 @@ class MainActivity : ComponentActivity() {
     private fun canUseMemoryLibrary(): Boolean =
         page == Page.HOME && canUsePreviewNavigation()
 
-    private fun memorySelectionIsCurrent(request: MultiNoteContextSelector.Request): Boolean =
-        MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let {
-            MultiNoteContextSelector.fromStore(it, request) != null
-        } == true
-
-    private fun validStagedSelection(): MultiNoteContextSelector.Request? = stagedMemorySelection?.let {
-        if (memorySelectionIsCurrent(it)) it else {
-            stagedMemorySelection = null
-            null
-        }
-    }
-
-    private fun automaticMemoryReview(scope: MultiNoteContextSelector.Scope): MultiNoteContextSelector.AutomaticSelection? {
-        val current = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) ?: return null
-        return MultiNoteContextSelector.automaticSelection(current, scope)
-    }
-
-    private fun startVoiceWithAutomaticMemoryIfEnabled() {
-        if (!MemoryProbeResume.eligible(this)) return startVoice()
-        if (!canUseMemoryLibrary()) return
-
-        fun unavailable() {
-            message = getString(R.string.memory_start_unavailable)
-            refresh()
-        }
-
-        val account = login.taskMemoryScope() ?: return unavailable()
-        val scope = MultiNoteContextSelector.Scope(account, MultiNoteStore.GENERAL)
-        val store = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) ?: return unavailable()
-        when (val read = store.read()) {
-            MultiNoteStore.Read.Invalid -> unavailable()
-            MultiNoteStore.Read.Missing -> startVoice()
-            is MultiNoteStore.Read.Loaded -> {
-                if (!read.state.automaticMemory || read.state.mode != MultiNoteStore.Mode.ENABLED) {
-                    startVoice()
-                } else {
-                    val review = MultiNoteContextSelector.automaticSelection(store, scope)
-                        ?.takeIf { it.version == read.state.version } ?: return unavailable()
-                    startVoice(MemoryStart.Automatic(scope, review.version))
-                }
-            }
-        }
-    }
-
     private fun startVoiceFromHome() {
-        if (stagedMemorySelection == null) return startVoiceWithAutomaticMemoryIfEnabled()
-        if (!canUseMemoryLibrary()) return
-        val request = validStagedSelection() ?: run {
-            message = getString(R.string.memory_context_expired)
-            refresh()
-            return
-        }
-        val confirmation = AlertDialog.Builder(this).setTitle(R.string.memory_context_start_title)
-            .setMessage(R.string.memory_context_start_message)
-            .setNegativeButton(android.R.string.cancel) { _, _ -> stagedMemorySelection = null }
-            .setNeutralButton(R.string.memory_context_start_without) { _, _ ->
-                stagedMemorySelection = null
-                if (canUseMemoryLibrary()) startVoice(MemoryStart.Suppress)
-            }
-            .setPositiveButton(R.string.memory_context_start_selected) { _, _ ->
-                if (canUseMemoryLibrary() && stagedMemorySelection == request) {
-                    stagedMemorySelection = null
-                    if (memorySelectionIsCurrent(request)) startVoice(MemoryStart.Manual(request))
-                    else {
-                        message = getString(R.string.memory_context_expired)
-                        refresh()
-                    }
-                }
-            }
-            .setOnCancelListener { stagedMemorySelection = null }
-            .create()
-        dialog = confirmation
-        confirmation.show()
-        confirmation.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+        if (MemoryProbeResume.eligible(this) && login.signedIn) openMemoryFlow(start = true)
+        else startVoice()
     }
 
     private fun startVoice(memory: MemoryStart? = null) {
@@ -969,7 +893,11 @@ class MainActivity : ComponentActivity() {
                 when (selection) {
                     null -> startForegroundService(launch)
                     is MemoryStart.Manual -> {
-                        val nonce = selection.request.takeIf(::memorySelectionIsCurrent)
+                        val nonce = selection.request.takeIf {
+                            MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let { store ->
+                                selection.current(this, store)
+                            } == true
+                        }
                             ?.let(SelectedMemoryBroker::arm)
                         if (nonce == null) message = getString(R.string.memory_context_expired)
                         else {
@@ -979,7 +907,9 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     is MemoryStart.Automatic -> {
-                        val review = automaticMemoryReview(selection.scope)?.takeIf { it.version == selection.version }
+                        val review = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let {
+                            MultiNoteContextSelector.automaticSelection(it, selection.scope)
+                        }?.takeIf { it == selection.reviewed }
                         val nonce = review?.let { AutomaticMemoryBroker.arm(selection.scope, it) }
                         if (nonce == null) message = getString(R.string.memory_start_interrupted)
                         else {
@@ -987,6 +917,10 @@ class MainActivity : ComponentActivity() {
                                 .putExtra(AutomaticMemoryBroker.EXTRA_NONCE, nonce)
                             launchMemorySession(launch) { AutomaticMemoryBroker.discard(nonce) }
                         }
+                    }
+                    is MemoryStart.Original -> {
+                        if (MemoryStart.original(this, selection.account) == selection) startForegroundService(launch)
+                        else message = getString(R.string.memory_start_interrupted)
                     }
                     MemoryStart.Suppress -> {
                         launch.putExtra(AutomaticMemoryBroker.EXTRA_SUPPRESS_ALL, true)
@@ -1025,6 +959,7 @@ class MainActivity : ComponentActivity() {
             if (page.isPreviewSettings()) show(Page.HOME)
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
+                memoryUi?.dismiss()
                 startVoice()
             }
         }
@@ -1039,7 +974,8 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        stagedMemorySelection = null
+        memoryUi?.dismiss()
+        memoryUi = null
         pendingMemoryStart = null
         dialog?.dismiss()
         super.onDestroy()
