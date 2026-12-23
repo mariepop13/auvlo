@@ -1,5 +1,6 @@
 package io.github.mariepop13.auvlo.skydive
 
+import android.os.SystemClock
 import org.webrtc.*
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicReference
@@ -66,6 +67,7 @@ internal class SkydiveVideo(context: EglBase.Context,
     val failed: () -> Unit) : VideoEncoderFactory {
     companion object {
         const val MAX_FPS = 30
+        private const val KEY_FRAME_REQUEST_MS = 1000L
 
         // Keep the same pixel budget in both orientations and even H.264 dimensions.
         fun captureSize(width: Int, height: Int): Pair<Int, Int> {
@@ -86,6 +88,29 @@ internal class SkydiveVideo(context: EglBase.Context,
     private val factory = HardwareVideoEncoderFactory(context, false, false)
     // Preserve the clock across encoder recreation on the same connection.
     private val clock = PictureClock()
+    private data class KeyFrameRequest(val generation: Long, val deadline: Long)
+    private var pendingKeyFrame: KeyFrameRequest? = null
+
+    @Synchronized fun requestKeyFrame(): Boolean {
+        val epoch = generation()
+        if (epoch < 0) return false
+        val now = SystemClock.elapsedRealtime()
+        val pending = pendingKeyFrame
+        if (pending == null || pending.generation != epoch || pending.deadline <= now)
+            pendingKeyFrame = KeyFrameRequest(epoch, now + KEY_FRAME_REQUEST_MS)
+        return true
+    }
+
+    @Synchronized fun cancelKeyFrame() {
+        pendingKeyFrame = null
+    }
+
+    @Synchronized private fun takeKeyFrameRequest(epoch: Long): Boolean {
+        val pending = pendingKeyFrame ?: return false
+        pendingKeyFrame = null
+        return pending.generation == epoch && generation() == epoch && SystemClock.elapsedRealtime() < pending.deadline
+    }
+
     override fun getSupportedCodecs() = factory.supportedCodecs.filter { it.name == "H264" }.toTypedArray()
     override fun createEncoder(codec: VideoCodecInfo): VideoEncoder? {
         if (codec.name != "H264") return null
@@ -97,8 +122,12 @@ internal class SkydiveVideo(context: EglBase.Context,
             private val inputs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
             override fun encode(frame: VideoFrame, info: VideoEncoder.EncodeInfo): VideoCodecStatus {
                 if (inputs.size > 64) inputs.clear()
-                inputs[frame.timestampNs / 1_000_000] = generation()
-                return encoder.encode(frame, info)
+                val epoch = generation()
+                inputs[frame.timestampNs / 1_000_000] = epoch
+                // WebRTC receives the next real input frame. Never resubmit cached output.
+                val requested = if (takeKeyFrameRequest(epoch))
+                    VideoEncoder.EncodeInfo(arrayOf(EncodedImage.FrameType.VideoFrameKey)) else info
+                return encoder.encode(frame, requested)
             }
             override fun initEncode(settings: VideoEncoder.Settings, callback: VideoEncoder.Callback) =
                 encoder.initEncode(settings) { image, info ->

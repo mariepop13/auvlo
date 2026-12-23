@@ -54,6 +54,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private var factory: PeerConnectionFactory? = null
     private var pc: PeerConnection? = null
     private var video: VideoSource? = null
+    @Volatile private var screenEncoder: SkydiveVideo? = null
     private var track: VideoTrack? = null
     private var audio: AudioSource? = null
     private var mic: AudioTrack? = null
@@ -73,7 +74,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }, if (memoryProbe) owner::onMemoryProbeResult else null,
         if (selectedMemory) owner::consumeSelectedMemory else null,
-        if (selectedMemory) owner::onSelectedMemoryResult else null, owner::dispatch)
+        if (selectedMemory) owner::onSelectedMemoryResult else null, ::dispatch)
     private fun finish(reason: String?, denied: Boolean = false) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied) }
     }
@@ -91,7 +92,17 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }
 
-    fun interrupt() = calls.post("interrupt")
+    private fun dispatch(method: String, params: JSONObject, done: (Boolean) -> Unit) {
+        if (method != "skydive_key_frame") return owner.dispatch(method, params, done)
+        val capturing = live && !closed && !linkLost && SkydiveForeground.active === owner &&
+            channel?.state() == DataChannel.State.OPEN
+        done(capturing && screenEncoder?.requestKeyFrame() == true)
+    }
+
+    fun interrupt() {
+        screenEncoder?.cancelKeyFrame()
+        calls.post("interrupt")
+    }
 
     fun sendMemoryProbe(note: String): Boolean {
         if (!memoryProbe || taskCard || !live || closed || !MemoryProbeNote.isSafe(note)) return false
@@ -130,6 +141,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             if (state == PeerConnectionState.FAILED || state == PeerConnectionState.DISCONNECTED ||
                 state == PeerConnectionState.CLOSED) {
                 linkLost = true
+                screenEncoder?.cancelKeyFrame()
                 finish("Connection lost")
             }
         }
@@ -137,7 +149,12 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     private val listener = object : DataChannel.Observer {
         override fun onBufferedAmountChange(previous: Long) {}
         override fun onStateChange() {
-            scope.launch { if (!closed && channel?.state() == DataChannel.State.CLOSED) finish("Channel closed") }
+            scope.launch {
+                if (!closed && channel?.state() == DataChannel.State.CLOSED) {
+                    screenEncoder?.cancelKeyFrame()
+                    finish("Channel closed")
+                }
+            }
         }
         override fun onMessage(buffer: DataChannel.Buffer) {
             if (buffer.binary || buffer.data.remaining() > 65536) return finish("Invalid message")
@@ -159,6 +176,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                             .put("width", w).put("height", h))
                     }
                 }, { finish("Video encoding failed") })
+                screenEncoder = encoder
                 stage = "H.264"
                 check(encoder.supportedCodecs.isNotEmpty())
                 val builder = PeerConnectionFactory.builder().setVideoEncoderFactory(encoder)
@@ -275,6 +293,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     override fun close() {
         closed = true
         live = false
+        screenEncoder?.cancelKeyFrame()
         exchange?.close()
         calls.close()
         scope.launch {
