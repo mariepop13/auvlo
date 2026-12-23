@@ -12,6 +12,93 @@ class AutomaticMemoryTransportTest {
     private val scope = MultiNoteContextSelector.Scope("test", MultiNoteStore.GENERAL)
     private val note = """JOY_MEMORY_V2 {"kind":"note","title":"Synthetic","text":"The checklist has three items."}"""
 
+    private fun taskMarker(kind: String, goal: String, progress: String, next: String,
+                           replacement: Pair<String, String>? = null): String {
+        val data = JSONObject().put("kind", kind).put("goal", goal)
+            .put("oldprogress", progress).put("oldnext", next)
+        if (replacement != null) data.put("progress", replacement.first).put("next", replacement.second)
+        return AutomaticMemoryAnnotation.PREFIX + data.toString()
+    }
+
+    @Test fun comparisonSymbolsAreAllowedOnlyInPreviouslyStoredText() {
+        val safe = TaskCard("Budget 100 $", "Déjà payé", "Lire le reçu")
+        for (card in listOf(safe, safe.copy(goal = "Budget < 100 $"),
+            safe.copy(progress = "Total > 50 $"), safe.copy(next = "Lire `prix`"),
+            safe.copy(goal = "Check password"))) {
+            val marker = taskMarker("task_complete", card.goal, card.progress, card.next)
+            assertEquals(card == safe, AutomaticMemoryAnnotation.parse(marker) != null)
+            assertEquals(card.goal != "Check password" && !card.next.contains('`'), AutomaticMemoryAnnotation.canReference(card))
+        }
+    }
+
+    @Test fun referenceUpdatesRejectUnsafeOrRepeatedInput() {
+        val context = MultiNoteContextSelector.Context(version, emptyList(),
+            listOf(MultiNoteContextSelector.TaskExcerpt("Seed", "Started", "Review")), "{}")
+        val capture = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope,
+            MultiNoteContextSelector.AutomaticSelection(version, null, context, expanded = true, manageTasks = true)))
+        capture.acknowledge(true)
+        val ref = requireNotNull(capture.taskRefs.single())
+        val marker = """JOY_MEMORY_V2 {"kind":"task_update","ref":"$ref","append":"Checked"}"""
+        fun rejected(label: String, time: Long) = assertFalse(capture.capture(label, true, time) { _, _ -> error("unexpected save") })
+        rejected(marker.replace("Checked", "<code>"), 0)
+        rejected(marker.replace("Checked", "password"), 4000)
+        rejected(taskMarker("task_complete", "Seed", "Started", "Review"), 8000)
+        val rejectedStep = marker.dropLast(1) + ""","next":"Too long for this card"}"""
+        assertFalse(capture.capture(rejectedStep, true, 12000) { _, _ ->
+            MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.REJECTED, null)
+        })
+        assertTrue(capture.capture(marker, true, 16000) { v, _ ->
+            MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.SAVED, v.copy(revision = v.revision + 1))
+        })
+        rejected(marker, 20000)
+    }
+
+    @Test fun readOnlyManualTaskDoesNotReachWriteback() {
+        val context = MultiNoteContextSelector.Context(version, emptyList(),
+            listOf(MultiNoteContextSelector.TaskExcerpt("Seed", "Started", "Review")), "{}")
+        val capture = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope,
+            MultiNoteContextSelector.AutomaticSelection(version, null, context,
+                manageTasks = true, readOnlyTaskIndices = listOf(0))))
+        capture.acknowledge(true)
+        assertEquals(listOf<String?>(null), capture.taskRefs)
+        val marker = taskMarker("task_complete", "Seed", "Started", "Review")
+        assertFalse(capture.capture(marker, true, 0) { _, _ -> error("read-only task") })
+    }
+
+    @Test fun mutationTargetsOnlyExactRecalledOrNewlySavedTaskAndTracksUpdates() {
+        val context = MultiNoteContextSelector.Context(version, emptyList(),
+            listOf(MultiNoteContextSelector.TaskExcerpt("Seed", "Started", "Review")), "{}")
+        fun gate(manage: Boolean) = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope,
+            MultiNoteContextSelector.AutomaticSelection(version, null, context, expanded = true, manageTasks = manage)))
+        val allowed = gate(true)
+        val ref = requireNotNull(allowed.taskRefs.single())
+        val update = """JOY_MEMORY_V2 {"kind":"task_update","ref":"$ref","append":"Checked","next":"Publish"}"""
+        val denied = gate(false).apply { acknowledge(true) }
+        assertFalse(denied.capture(update, true, 0) { _, _ -> error("no opt-in") })
+        assertFalse(allowed.capture(update, true, 0) { _, _ -> error("no receipt") })
+        allowed.acknowledge(true)
+        var saves = 0
+        val save: (MultiNoteStore.Version, MultiNoteStore.AutomaticCandidate) -> MultiNoteStore.AutomaticSave = { before, _ ->
+            saves++
+            MultiNoteStore.AutomaticSave(MultiNoteStore.AutomaticStatus.SAVED, before.copy(revision = before.revision + 1))
+        }
+        assertFalse(allowed.capture(update, false, 1, save = save))
+        assertFalse(allowed.capture(taskMarker("task_complete", "Unknown", "Started", "Review"), true, 2, save = save))
+        assertTrue(allowed.capture(update, true, 4004, save = save))
+        assertFalse(allowed.capture(taskMarker("task_complete", "Seed", "Started", "Review"), true, 8006, save = save))
+        assertTrue(allowed.capture("""JOY_MEMORY_V2 {"kind":"task_complete_archive","ref":"$ref"}""", true, 12008, save = save))
+        assertFalse(allowed.capture(taskMarker("task_archive", "Seed", "Started; Checked", "Publish"), true, 16010, save = save))
+        val newTask = """JOY_MEMORY_V2 {"kind":"task","goal":"Another","progress":"Started","next":"Review"}"""
+        assertTrue(allowed.capture(newTask, true, 20012, save = save))
+        assertFalse(allowed.capture(taskMarker("task_archive", "Another", "Started", "Review"), true, 24014, save = save))
+        assertTrue(allowed.capture(taskMarker("task_complete", "Another", "Started", "Review"), true, 28016, save = save))
+        assertTrue(allowed.capture(taskMarker("task_archive", "Another", "Started", "Review"), true, 32018, save = save))
+        assertFalse(allowed.capture(update, true, 36019, save = save))
+        assertEquals(5, saves)
+        assertNull(AutomaticMemoryAnnotation.parse(taskMarker("task_complete", "Seed", "Started", "Review", "invalid" to "invalid")))
+        assertNull(AutomaticMemoryAnnotation.parse(taskMarker("task_update", "Seed", "Started", "Review")))
+    }
+
     @Test fun onlyExpandedAutomaticConsentRaisesCaptureAttemptCapFromFourToTwelve() {
         for (expanded in listOf(false, true)) {
             val plan = MultiNoteContextSelector.AutomaticSelection(version, null, null, expanded)

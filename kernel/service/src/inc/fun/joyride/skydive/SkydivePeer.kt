@@ -215,7 +215,11 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 if (closed) return@launch
                 stage = "Answer"
                 calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink)
-                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true); if (owner.automaticMemoryRequired) { put("automaticMemory", true); if (owner.expandedAutomaticMemory) put("expandedAutomaticMemory", true) } })
+                    .apply { if (memoryProbe) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true); if (owner.automaticMemoryRequired) { put("automaticMemory", true); if (owner.expandedAutomaticMemory) put("expandedAutomaticMemory", true); if (owner.automaticTaskManagement) {
+                        put("manageTasks", true)
+                        put("taskRefs", org.json.JSONArray(owner.taskRefs))
+                        put("readOnlyTasks", org.json.JSONArray(owner.readOnlyTaskIndices))
+                    } } })
                 Description().also { peer.setRemoteDescription(it,
                     SessionDescription(SessionDescription.Type.ANSWER, answer.sdp())) }.await()
             } catch (e: SkydiveSignaling.Status) {

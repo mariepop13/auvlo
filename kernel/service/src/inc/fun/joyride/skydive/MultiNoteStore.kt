@@ -31,11 +31,15 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     data class Entry<T>(val id: UUID, val updated: Long, val value: T, val automatic: Boolean = false)
     data class State(val mode: Mode, val version: Version, val notes: List<Entry<Note>> = emptyList(),
         val tasks: List<Entry<Task>> = emptyList(), val automaticMemory: Boolean = false,
-        val expandedAutomaticMemory: Boolean = false)
+        val expandedAutomaticMemory: Boolean = false, val taskManagementEnabled: Boolean = false,
+        val shareManualTasks: Boolean = false, val manageManualTasks: Boolean = false)
     sealed interface AutomaticCandidate {
         data class Note(val title: String, val text: String) : AutomaticCandidate
         data class Task(val card: TaskCard) : AutomaticCandidate
+        data class TaskMutation(val previous: TaskCard, val operation: TaskOperation,
+            val progress: String? = null, val next: String? = null) : AutomaticCandidate
     }
+    enum class TaskOperation { UPDATE, COMPLETE, ARCHIVE, COMPLETE_ARCHIVE }
     enum class AutomaticStatus { SAVED, DUPLICATE, REJECTED }
     data class AutomaticSave(val status: AutomaticStatus, val version: Version?)
     enum class ManagementKind { NOTE, TASK }
@@ -119,7 +123,10 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         if (state.version != expected || state.mode == Mode.DISABLED || (enabled && state.mode != Mode.ENABLED)) return false
         if (state.automaticMemory == enabled) return true
         edit(expected) { old, version -> old.copy(version = version, automaticMemory = enabled,
-            expandedAutomaticMemory = enabled && old.expandedAutomaticMemory) }
+            expandedAutomaticMemory = enabled && old.expandedAutomaticMemory,
+            taskManagementEnabled = enabled && old.taskManagementEnabled,
+            shareManualTasks = enabled && old.shareManualTasks,
+            manageManualTasks = enabled && old.manageManualTasks) }
     }
 
     fun setExpandedAutomaticMemory(expected: Version, enabled: Boolean): Boolean = synchronized(lock) {
@@ -128,6 +135,25 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             state.mode == Mode.DISABLED || (enabled && state.mode != Mode.ENABLED)) return false
         if (state.expandedAutomaticMemory == enabled) return true
         edit(expected) { old, version -> old.copy(version = version, expandedAutomaticMemory = enabled) }
+    }
+
+    fun setTaskManagementEnabled(expected: Version, enabled: Boolean): Boolean = synchronized(lock) {
+        val state = (readLocked() as? Read.Loaded)?.state ?: return false
+        if (state.version != expected || !state.automaticMemory || state.mode == Mode.DISABLED ||
+            (enabled && state.mode != Mode.ENABLED)) return false
+        if (state.taskManagementEnabled == enabled) return true
+        edit(expected) { old, version -> old.copy(version = version, taskManagementEnabled = enabled,
+            manageManualTasks = enabled && old.manageManualTasks) }
+    }
+
+    fun setShareManualTasks(expected: Version, enabled: Boolean): Boolean = edit(expected) { old, version ->
+        if (!old.automaticMemory || (enabled && old.mode != Mode.ENABLED)) return@edit null
+        old.copy(version = version, shareManualTasks = enabled, manageManualTasks = enabled && old.manageManualTasks)
+    }
+
+    fun setManageManualTasks(expected: Version, enabled: Boolean): Boolean = edit(expected) { old, version ->
+        if (!old.shareManualTasks || !old.taskManagementEnabled || (enabled && old.mode != Mode.ENABLED)) return@edit null
+        old.copy(version = version, manageManualTasks = enabled)
     }
 
     /** Apply only a still-current local suggestion; never delete or rewrite entry content. */
@@ -143,7 +169,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }
     }
 
-    /** Append only; the live session guard must be nonblocking and use transport-first lock order. */
+    /** Notes append only; task mutations need separate opt-in. Live guard uses transport-first lock order. */
     fun applyAutomaticCandidate(expectedAccount: String, expectedSpace: UUID, expected: Version,
         candidate: AutomaticCandidate, sessionIsCurrent: () -> Boolean): AutomaticSave = synchronized(lock) {
         if (scope != expectedAccount || space != expectedSpace || space != GENERAL) return rejected
@@ -172,8 +198,44 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                 old.copy(version = version, tasks = old.tasks +
                     Entry(UUID.randomUUID(), version.revision, Task(card), automatic = true))
             }
+            is AutomaticCandidate.TaskMutation -> mutateAutomaticTask(old, version, candidate) ?: return rejected
         }
         return if (sessionIsCurrent() && commit(updated)) AutomaticSave(AutomaticStatus.SAVED, version) else rejected
+    }
+
+    private fun mutateAutomaticTask(old: State, version: Version, candidate: AutomaticCandidate.TaskMutation): State? {
+        if (!old.taskManagementEnabled || !TaskCardStore.valid(candidate.previous)) return null
+        val entry = old.tasks.singleOrNull { it.value.card == candidate.previous } ?: return null
+        val task = entry.value
+        if ((!entry.automatic && !old.manageManualTasks) || task.archived) return null
+        val open = task.status == Status.TODO || task.status == Status.ACTIVE
+        if (candidate.operation != TaskOperation.UPDATE && (candidate.progress != null || candidate.next != null)) return null
+        val updated = when (candidate.operation) {
+            TaskOperation.UPDATE -> if (open) updateTaskCard(old, entry, candidate) ?: return null else return null
+            TaskOperation.COMPLETE -> if (open) task.copy(status = Status.DONE) else return null
+            TaskOperation.ARCHIVE -> if (!open && !task.pinned) task.copy(archived = true) else return null
+            TaskOperation.COMPLETE_ARCHIVE -> if (open && !task.pinned) {
+                task.copy(status = Status.DONE, archived = true)
+            } else return null
+        }
+        return old.copy(version = version, tasks = old.tasks.map {
+            if (it.id == entry.id) it.copy(updated = version.revision, value = updated) else it
+        })
+    }
+
+    private fun updateTaskCard(old: State, entry: Entry<Task>, candidate: AutomaticCandidate.TaskMutation): Task? {
+        val previous = entry.value.card
+        val progress = candidate.progress ?: return null
+        val next = candidate.next ?: return null
+        val prefix = previous.progress + "; "
+        if (progress != previous.progress && (!progress.startsWith(prefix) ||
+            progress.removePrefix(prefix).isBlank())) return null
+        val updated = previous.copy(progress = progress, next = next)
+        if (!TaskCardStore.valid(updated) ||
+            !safeAutomaticText(400, updated.goal, updated.progress, updated.next)) return null
+        val normalized = normalizedCard(updated)
+        if (normalized == normalizedCard(previous) || old.tasks.any { it.id != entry.id && normalizedCard(it.value.card) == normalized }) return null
+        return entry.value.copy(card = updated)
     }
 
     fun putNote(expected: Version, value: Note, id: UUID? = null): UUID? {
@@ -273,7 +335,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val rev = state.version.revision
         return rev >= 0 && ids.distinct().size == ids.size &&
             state.notes.size <= 50 && state.tasks.size <= 30 &&
-            (!state.expandedAutomaticMemory || state.automaticMemory) &&
+            (!state.manageManualTasks || (state.shareManualTasks && state.taskManagementEnabled)) &&
+            ((!state.expandedAutomaticMemory && !state.taskManagementEnabled && !state.shareManualTasks) || state.automaticMemory) &&
             (state.mode != Mode.DISABLED || (ids.isEmpty() && !state.automaticMemory)) &&
             state.tasks.count { it.value.status == Status.ACTIVE } <= 1 &&
             state.tasks.all { it.updated in 0..rev && TaskCardStore.valid(it.value.card) &&
@@ -290,6 +353,9 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         .apply {
             if (s.automaticMemory) put("automaticMemory", true)
             if (s.expandedAutomaticMemory) put("expandedAutomaticMemory", true)
+            if (s.shareManualTasks) put("shareManualTasks", true)
+            if (s.manageManualTasks) put("manageManualTasks", true)
+            if (s.taskManagementEnabled) put("taskManagementEnabled", true)
         }
         .put("notes", JSONArray(s.notes.map { (id, updated, n, automatic) ->
             JSONObject().meta(id, updated, n.pinned, n.archived).put("title", n.title).put("text", n.text)
@@ -301,7 +367,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }))
 
     private fun decode(j: JSONObject): State {
-        j.onlyOptional(setOf("automaticMemory", "expandedAutomaticMemory"), "schema", "scope", "space",
+        j.onlyOptional(setOf("automaticMemory", "expandedAutomaticMemory", "taskManagementEnabled", "shareManualTasks", "manageManualTasks"), "schema", "scope", "space",
             "mode", "epoch", "revision", "notes", "tasks")
         require(j.integer("schema") == 2L && j.string("scope") == scope && j.string("space") == space.toString())
         return State(Mode.valueOf(j.string("mode")), Version(uuid(j.string("epoch")), j.integer("revision")),
@@ -319,7 +385,10 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                     TaskCard(o.string("goal"), o.string("progress"), o.string("next")),
                     Status.valueOf(o.string("status")), o.bool("pinned"), o.bool("archived")), o.optionalBool("automatic"))
             }, automaticMemory = j.optionalBool("automaticMemory"),
-            expandedAutomaticMemory = j.optionalBool("expandedAutomaticMemory"))
+            expandedAutomaticMemory = j.optionalBool("expandedAutomaticMemory"),
+            taskManagementEnabled = j.optionalBool("taskManagementEnabled"),
+            shareManualTasks = j.optionalBool("shareManualTasks"),
+            manageManualTasks = j.optionalBool("manageManualTasks"))
     }
 
     companion object {
