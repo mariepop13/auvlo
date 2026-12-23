@@ -31,9 +31,9 @@ function finish(error) {
 }
 function call(_, {method, params}) {
   if (method === 'skydive_frame') return Promise.resolve(picture);
-  if (method === 'skydive_key_frame' || method === 'skydive_stop') return Promise.resolve(true);
+  if (method === 'skydive_stop') return Promise.resolve(true);
   if (method === 'skydive_open') return Promise.resolve({
-    app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, live_voice:voice, ink,
+    app:'phone', stream_id:randomUUID(), cursor:true, foreground:true, embedded:true, live_voice:voice, ink,
   });
   const id = ++serial;
   return new Promise(resolve => {

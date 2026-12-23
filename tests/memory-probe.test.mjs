@@ -10,7 +10,7 @@ const source = ['commands','android','session','peer'].map(name =>
     read(name + '.mjs').split('\n').filter(line => !line.startsWith('import '))
       .map(line => line.replace(/^export /, '')).join('\n')).join('\n');
 
-function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, expanded = false, manageTasks = false, readOnlyTasks = [], taskRefs = [], resolveSelection} = {}) {
+function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, expanded = false, manageTasks = false, readOnlyTasks = [], taskRefs = [], resolveSelection, dispatchNative, now} = {}) {
     const sent = [], results = [], endings = [];
     const nonces = [];
     let ready = 0;
@@ -18,14 +18,18 @@ function peer({enabled = false, callback = false, task = '', card = false, selec
         randomUUID, utf8Size: text => Buffer.byteLength(text),
         alarm() {}, cancelAlarm() {}, activate() { ready++; },
         endCall(...args) { endings.push(args[0]); },
-        dispatch() { throw Error('Unexpected device dispatch'); },
+        dispatch(id, method, params) {
+            if (!dispatchNative) throw Error('Unexpected device dispatch');
+            dispatchNative({id, method, params: JSON.parse(params)});
+        },
+        ...(now ? {Date: class extends Date { static now() { return now(); } }} : {}),
         sendMessage(message, nonce) { sent.push(JSON.parse(message)); nonces.push(nonce); },
         ...(resolveSelection ? {consumeSelectedMemory:resolveSelection, selectedMemoryResult(nonce,value) { results.push([nonce,value]); }} : {}),
         ...(callback ? {memoryProbeResult(value) { results.push(value); }} : {}),
     });
     vm.runInContext('const timing = ' + read('timing.json') + ';\n' + source, context);
-    const native = (type, value) => vm.runInContext(
-        'receiveNative(' + JSON.stringify({type, value}) + ').catch(finish)', context);
+    const native = (type, value, id) => vm.runInContext(
+        'receiveNative(' + JSON.stringify({type, value, id}) + ').catch(finish)', context);
     const event = value => native('event', JSON.stringify(value));
     const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
     const created = () => event({type:'session.created', session:{id:'fixture'}});
@@ -263,4 +267,155 @@ test('task-management instructions require automatic mode and fit with an expand
         assert.deepEqual(p.results,[[v2Nonce,true]]);
         p.stop();
     }
+});
+
+
+const stamp = frame => 4000000000000 + frame;
+const move = {type:'computer.move', x:{absolute:120}, y:{absolute:200}};
+const click = {type:'computer.click', button:'left'};
+
+function embeddedRecovery() {
+    const calls = [];
+    const p = peer({dispatchNative: call => calls.push(call), now: () => 5000});
+    const frame = (n, window = 7) => p.native('frame', {
+        frame_id:n, input_video_capture_ntp_ms:stamp(n), input_window:window, width:540, height:1212,
+    });
+    const batch = (batch_seq, ...actions) => p.event({
+        type:'computer.commands', batch_seq, updates:actions.map(([command_id, command, n]) => ({
+            op:'ready', command_id, command, input_video_capture_ntp_ms:stamp(n),
+        })),
+    });
+    const command = (sequence, ...action) => batch(sequence, action);
+    const results = () => p.sent.flatMap(event => event.results ?? []);
+    const reply = async (method, success) => {
+        const call = calls.shift();
+        assert.equal(call?.method, method);
+        await p.native('reply', success, call.id);
+        return call.params;
+    };
+    return {p, calls, frame, batch, command, results, reply};
+}
+
+test('embedded stale move and click batch requests a frame at 65 observations and requires new input', async () => {
+    const {p, calls, frame, batch, command, results, reply} = embeddedRecovery();
+    await p.start();
+    await p.created();
+    for (let n = 1; n <= 64; n++) await frame(n);
+    const aim = command(1, 'aim-at-64', move, 1);
+    await reply('skydive_cursor', true);
+    await aim;
+    assert.deepEqual(results().at(-1), {command_id:'aim-at-64', status:'succeeded'});
+
+    await frame(65);
+    await batch(2, ['evicted-move', move, 1], ['evicted-click', click, 1]);
+    assert.deepEqual(results().slice(-2), [
+        {command_id:'evicted-move', status:'skipped', code:'stale_context'},
+        {command_id:'evicted-click', status:'skipped', code:'stale_context'},
+    ]);
+    assert.deepEqual(calls.map(call => call.method), ['skydive_key_frame']);
+    await reply('skydive_key_frame', true);
+    await command(3, 'burst', click, 1);
+    assert.deepEqual(results().at(-1), {command_id:'burst', status:'skipped', code:'stale_context'});
+    assert.deepEqual(calls, []);
+
+    await frame(66);
+    await command(4, 'old-after-refresh', click, 1);
+    assert.deepEqual(results().at(-1), {command_id:'old-after-refresh', status:'skipped', code:'stale_context'});
+    assert.deepEqual(calls, []);
+    const freshAim = command(5, 'fresh-aim', move, 66);
+    await reply('skydive_cursor', true);
+    await freshAim;
+    const freshClick = command(6, 'fresh-click', click, 66);
+    const actual = await reply('click', true);
+    await freshClick;
+    assert.deepEqual([actual.x, actual.y, actual.input_window], [120, 200, 7]);
+    assert.deepEqual(results().at(-1), {command_id:'fresh-click', status:'succeeded'});
+    assert.deepEqual(p.sent.map(event => event.type), Array(7).fill('computer.command.results'));
+    assert.deepEqual(calls, []);
+    p.stop();
+});
+
+test('embedded focus loss skips an old click even when Android cannot refresh', async () => {
+    const {p, calls, frame, command, results, reply} = embeddedRecovery();
+    await p.start();
+    await p.created();
+    await frame(1);
+    const aim = command(1, 'old-focus-aim', move, 1);
+    await reply('skydive_cursor', true);
+    await aim;
+    await p.native('interrupt');
+    await command(2, 'old-focus', click, 1);
+    assert.deepEqual(results().at(-1), {command_id:'old-focus', status:'skipped', code:'stale_context'});
+    await reply('skydive_key_frame', false);
+    assert.deepEqual(p.endings, []);
+    assert.deepEqual(calls, []);
+
+    await frame(2, 8);
+    const newAim = command(3, 'new-focus-aim', move, 2);
+    await reply('skydive_cursor', true);
+    await newAim;
+    const newClick = command(4, 'new-focus', click, 2);
+    assert.equal((await reply('click', true)).input_window, 8);
+    await newClick;
+    assert.deepEqual(results().at(-1), {command_id:'new-focus', status:'succeeded'});
+
+    await p.event({type:'closed', reason:'server_closed'});
+    await command(5, 'after-close', click, 1);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(p.endings, [false]);
+});
+
+test('embedded click rejected by Android asks for a new frame without replay', async () => {
+    const {p, calls, frame, command, results, reply} = embeddedRecovery();
+    await p.start();
+    await p.created();
+    await frame(1);
+    const aim = command(1, 'aim', move, 1);
+    await reply('skydive_cursor', true);
+    await aim;
+
+    const rejected = command(2, 'rejected', click, 1);
+    await reply('click', false);
+    await rejected;
+    assert.deepEqual(results().at(-1), {command_id:'rejected', status:'skipped', code:'stale_context'});
+    await reply('skydive_key_frame', true);
+    await frame(2, 8);
+    assert.deepEqual(calls, []);
+    assert.equal(results().length, 2);
+    p.stop();
+});
+
+
+test('embedded stale keyboard batch still reports skips without requesting a frame', async () => {
+    const {p, calls, frame, batch, results} = embeddedRecovery();
+    await p.start();
+    await p.created();
+    await frame(1);
+    await p.native('interrupt');
+    await batch(1, ['key', {type:'computer.press', key:'Return'}, 1], ['dependent-move', move, 1]);
+    assert.deepEqual(results(), [
+        {command_id:'key', status:'skipped', code:'stale_context'},
+        {command_id:'dependent-move', status:'skipped', code:'stale_context'},
+    ]);
+    assert.deepEqual(calls, []);
+    p.stop();
+});
+
+test('embedded stale held motion cancels the gesture without requesting a frame', async () => {
+    const {p, calls, frame, command, results, reply} = embeddedRecovery();
+    await p.start();
+    await p.created();
+    await frame(1);
+    const aim = command(1, 'drag-aim', move, 1);
+    await reply('skydive_cursor', true);
+    await aim;
+    const down = command(2, 'down', {type:'computer.drag', button:'left'}, 1);
+    assert.equal((await reply('drag', true)).phase, 'down');
+    await down;
+
+    await command(3, 'missing-held-frame', move, 2);
+    assert.deepEqual(results().at(-1), {command_id:'missing-held-frame', status:'skipped', code:'stale_context'});
+    assert.equal((await reply('drag', true)).phase, 'cancel');
+    assert.deepEqual(calls, []);
+    p.stop();
 });
