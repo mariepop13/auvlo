@@ -3,12 +3,47 @@ package io.github.mariepop13.auvlo
 import io.github.mariepop13.auvlo.skydive.TaskCardMode
 import io.github.mariepop13.auvlo.skydive.TaskCardState
 import io.github.mariepop13.auvlo.skydive.TaskCardStore
+import io.github.mariepop13.auvlo.skydive.TaskMemoryAccess
 import io.github.mariepop13.auvlo.skydive.TaskMemorySession
 import org.junit.Assert.*
 import org.junit.Test
 
 class TaskMemorySessionTest {
     private val text = "MEMORY_CARD_V1\nGoal: Plan a model train\nProgress: Chose the track\nNext: Compare layouts"
+    @Test fun originalMemoryRequiresReviewAndAnEligibleVoiceStart() {
+        assertTrue(TaskMemoryAccess.shouldReadOriginal(reviewed = true, voice = true,
+            suppressed = false, requestedOtherMemory = false))
+        assertFalse(TaskMemoryAccess.shouldReadOriginal(reviewed = false, voice = true,
+            suppressed = false, requestedOtherMemory = false))
+        assertFalse(TaskMemoryAccess.shouldReadOriginal(reviewed = true, voice = false,
+            suppressed = false, requestedOtherMemory = false))
+        assertFalse(TaskMemoryAccess.shouldReadOriginal(reviewed = true, voice = true,
+            suppressed = true, requestedOtherMemory = false))
+        assertFalse(TaskMemoryAccess.shouldReadOriginal(reviewed = true, voice = true,
+            suppressed = false, requestedOtherMemory = true))
+    }
+
+    @Test fun startApprovalRequiresReceiptAndExpiresWithSession() {
+        val session = TaskMemorySession(true, controlsRequested = true)
+        assertFalse(session.unlock())
+        assertFalse(session.mayDispatch("click"))
+        assertTrue(session.acknowledge(true))
+        assertTrue(session.unlock())
+        assertTrue(session.mayDispatch("click"))
+        assertFalse(session.acknowledge(true))
+        val next = TaskMemorySession(true)
+        assertFalse(next.acknowledge(true))
+        assertFalse(next.mayDispatch("click"))
+    }
+
+    @Test fun failedReceiptConsumesStartApproval() {
+        val session = TaskMemorySession(true, controlsRequested = true)
+        assertFalse(session.acknowledge(false))
+        assertFalse(session.unlock())
+        assertFalse(session.acknowledge(true))
+        assertFalse(session.mayDispatch("type_text"))
+    }
+
     @Test fun receiptIsNotAnAuthorizationForActions() {
         val session = TaskMemorySession(true)
         assertFalse(session.mayDispatch("type_text"))

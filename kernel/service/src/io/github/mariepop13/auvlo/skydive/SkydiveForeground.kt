@@ -42,6 +42,7 @@ class SkydiveForeground : android.app.Service() {
     private var sessionReady = false
     private var lastIndicators: String? = null
     internal val muted get() = microphone?.muted
+    internal val supportsMemory get() = MemoryAvailability.supported(this)
     internal val isMemoryProbePackage get() = MemoryProbeResume.eligible(this)
     private var memoryProbeAttempt = MemoryProbeAttempt()
     private var memoryProbeCapture = MemoryProbeCapture()
@@ -101,21 +102,25 @@ class SkydiveForeground : android.app.Service() {
             }.getOrDefault(false)
         } == true
 
+    private fun memoryDeliveryFailure() =
+        if (taskControlsLocked) R.string.memory_controls_unconfirmed else R.string.memory_probe_unconfirmed
+
     internal fun onSelectedMemoryResult(nonce: String, received: Boolean) {
         if (active !== this || !selectedMemoryPending ||
             (selectedMemory?.nonce != nonce && automaticMemory?.nonce != nonce)) return
         selectedMemoryPending = false
         automaticCapture?.acknowledge(received)
-        taskMemorySession.acknowledge(received)
+        if (taskMemorySession.acknowledge(received)) unlockTaskControls()
         // Automatic readiness is routine; a valid receipt still gates memory and controls.
         if (showMemoryStartupReceipt(automaticMemoryRequired, received)) {
-            Toast.makeText(this, if (received) R.string.memory_probe_received else R.string.memory_probe_unconfirmed,
+            Toast.makeText(this, if (received) R.string.memory_probe_received else memoryDeliveryFailure(),
                 Toast.LENGTH_LONG).show()
         }
     }
 
     private var taskMemoryHandle: TaskMemoryAccess.Handle? = null
     private var taskMemoryConfigured = false
+    private var readOriginalMemory = false
     internal var taskMemorySessionEnabled = false
         private set
     private var taskMemorySession = TaskMemorySession(false)
@@ -129,14 +134,14 @@ class SkydiveForeground : android.app.Service() {
         val posted = memoryProbeAttempt.send(isMemoryProbePackage, active === this, sessionReady,
             microphone != null) { peer?.sendMemoryProbe(note) == true } ?: return
         memoryProbePending = posted
-        if (!memoryProbePending) Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+        if (!memoryProbePending) Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
     }
 
     private fun sendTaskCard(card: TaskCard?) {
-        val posted = memoryProbeAttempt.send(isMemoryProbePackage, active === this, sessionReady,
+        val posted = memoryProbeAttempt.send(supportsMemory, active === this, sessionReady,
             microphone != null) { peer?.sendTaskCard(card) == true } ?: return
         memoryProbePending = posted
-        if (!posted) Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+        if (!posted) Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
     }
 
     internal fun revokeTaskCardCapture() {
@@ -154,8 +159,8 @@ class SkydiveForeground : android.app.Service() {
     internal fun onMemoryProbeResult(received: Boolean) {
         if (active !== this || !memoryProbePending) return
         memoryProbePending = false
-        if (taskMemorySessionEnabled) taskMemorySession.acknowledge(received)
-        Toast.makeText(this, if (received) R.string.memory_probe_received else R.string.memory_probe_unconfirmed,
+        if (taskMemorySessionEnabled && taskMemorySession.acknowledge(received)) unlockTaskControls()
+        Toast.makeText(this, if (received) R.string.memory_probe_received else memoryDeliveryFailure(),
             Toast.LENGTH_LONG).show()
     }
     private var target: SkydiveWindows.Target? = null
@@ -191,22 +196,27 @@ class SkydiveForeground : android.app.Service() {
         val automaticNonce = intent.getStringExtra(AutomaticMemoryBroker.EXTRA_NONCE)
         automaticMemoryRequired = !suppressMemory && !selectedMemoryRequired &&
             (intent.getBooleanExtra(AutomaticMemoryBroker.EXTRA_REQUIRED, false) || automaticNonce != null)
-        val autoRequest = if (automaticMemoryRequired && task.isEmpty() && isMemoryProbePackage && automaticNonce != null)
+        val autoRequest = if (automaticMemoryRequired && task.isEmpty() && supportsMemory && automaticNonce != null)
             AutomaticMemoryBroker.claim(automaticNonce) else null
         automaticMemory = if (autoRequest != null && automaticNonce != null)
             SelectedMemoryTransport(automaticNonce, autoRequest) else null
         automaticCapture = autoRequest?.let(::AutomaticMemoryCapture)
-        selectedMemory = if (selectedMemoryRequired && task.isEmpty() && isMemoryProbePackage && selectionNonce != null)
+        selectedMemory = if (selectedMemoryRequired && task.isEmpty() && supportsMemory && selectionNonce != null)
             SelectedMemoryBroker.claim(selectionNonce)?.let { SelectedMemoryTransport(selectionNonce, it) } else null
         reviewedSelection = null
         selectedMemoryStarted = false
         selectedMemoryPending = false
-        taskMemoryHandle = if (!suppressMemory && !selectedMemoryRequired && !automaticMemoryRequired && task.isEmpty()) TaskMemoryAccess.handle(this) else null
+        readOriginalMemory = supportsMemory && TaskMemoryAccess.shouldReadOriginal(
+            intent.getBooleanExtra(TaskMemoryAccess.EXTRA_REVIEWED_ORIGINAL, false), task.isEmpty(),
+            suppressMemory, selectedMemoryRequired || automaticMemoryRequired)
+        taskMemoryHandle = if (readOriginalMemory) TaskMemoryAccess.handle(this) else null
         val cardState = taskMemoryHandle?.store?.state()
         taskMemoryConfigured = selectedMemoryRequired || automaticMemoryRequired || suppressMemory || cardState != null
         taskMemorySessionEnabled = !suppressMemory && !automaticMemoryRequired && cardState?.mode == TaskCardMode.ENABLED
         taskMemorySession = TaskMemorySession(automaticMemoryControlsLocked(selectedMemoryRequired, automaticMemoryRequired,
-            suppressMemory, taskMemorySessionEnabled))
+            suppressMemory, taskMemorySessionEnabled),
+            controlsRequested = intent.getBooleanExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, false) &&
+                (automaticMemory != null || selectedMemory != null || taskMemorySessionEnabled))
         if (selectedMemoryRequired || automaticMemoryRequired || suppressMemory) taskMemorySession.revokeCapture()
         ax = access
         ax.dismissEndAlert()
@@ -257,7 +267,7 @@ class SkydiveForeground : android.app.Service() {
                     peer?.sendSelectedMemory(automatic.nonce) == true
                 if (!selectedMemoryPending) {
                     automatic?.close()
-                    Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
                 }
             }
         } else if (selectedMemoryRequired) {
@@ -268,7 +278,7 @@ class SkydiveForeground : android.app.Service() {
                     peer?.sendSelectedMemory(selection.nonce) == true
                 if (!selectedMemoryPending) {
                     selection?.close()
-                    Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
                 }
             }
         } else if (voice && taskMemorySessionEnabled) {
@@ -280,7 +290,7 @@ class SkydiveForeground : android.app.Service() {
                 revokeTaskCardCapture()
                 Toast.makeText(this, R.string.task_card_failed, Toast.LENGTH_LONG).show()
             }
-        } else if (voice && !taskMemoryConfigured) MemoryProbeResume.savedNote(this)?.let { sendMemoryProbe(it) }
+        } else if (readOriginalMemory && !taskMemoryConfigured) MemoryProbeResume.savedNote(this)?.let { sendMemoryProbe(it) }
         observe()
         Log.i("Auvlo", "Connected in ${SystemClock.elapsedRealtime()-start} ms")
     }
@@ -381,7 +391,7 @@ class SkydiveForeground : android.app.Service() {
     }
 
     private fun captureProbeAnnotation(text: String, shown: Boolean) {
-        if (!isMemoryProbePackage || !shown || !sessionReady || microphone == null) return
+        if (!supportsMemory || !shown || !sessionReady || microphone == null) return
         if (taskMemoryConfigured) {
             if (!taskMemorySessionEnabled || TaskCardStore.parseAnnotation(text) == null) return
             runCatching {
@@ -393,7 +403,7 @@ class SkydiveForeground : android.app.Service() {
             }
             return
         }
-        if (MemoryProbeNote.fromLabel(text) == null) return
+        if (!isMemoryProbePackage || !readOriginalMemory || MemoryProbeNote.fromLabel(text) == null) return
         runCatching {
             val saved = memoryProbeCapture.capture(true, active === this, sessionReady, true, shown,
                 MemoryProbeResume.writingEnabled(this), text) { MemoryProbeResume.saveLabel(this, it) }
@@ -442,7 +452,7 @@ class SkydiveForeground : android.app.Service() {
             controls?.wakeCursor()
         }
         try {
-            if (isMemoryProbePackage) routeAutomaticMemoryAnnotation(method, p, w, h) { text ->
+            if (supportsMemory) routeAutomaticMemoryAnnotation(method, p, w, h) { text ->
                 captureAutomaticAnnotation(text, p.optLong("input_window", -1))
             }?.let { return done(it) }
             when (method) {
@@ -489,11 +499,11 @@ class SkydiveForeground : android.app.Service() {
         current.value = null
         if (selectedMemoryPending) {
             selectedMemoryPending = false
-            Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+            Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
         }
         if (memoryProbePending) {
             memoryProbePending = false
-            Toast.makeText(this, R.string.memory_probe_unconfirmed, Toast.LENGTH_LONG).show()
+            Toast.makeText(this, memoryDeliveryFailure(), Toast.LENGTH_LONG).show()
         }
         ax.clearBinding()
         generation = -1

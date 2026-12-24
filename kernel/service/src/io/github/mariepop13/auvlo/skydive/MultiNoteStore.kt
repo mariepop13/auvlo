@@ -21,6 +21,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     private val directory = root.resolve(scope)
     private val path = directory.resolve("$space.json")
 
+    enum class Shortcut { WITHOUT_MEMORY, MEMORY_ONLY, MEMORY_AND_CONTROLS, REVIEW }
     enum class Mode { ENABLED, PAUSED, DISABLED }
     enum class Status { TODO, ACTIVE, DONE }
     data class Version(val epoch: UUID, val revision: Long)
@@ -32,7 +33,17 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     data class State(val mode: Mode, val version: Version, val notes: List<Entry<Note>> = emptyList(),
         val tasks: List<Entry<Task>> = emptyList(), val automaticMemory: Boolean = false,
         val expandedAutomaticMemory: Boolean = false, val taskManagementEnabled: Boolean = false,
-        val shareManualTasks: Boolean = false, val manageManualTasks: Boolean = false)
+        val shareManualTasks: Boolean = false, val manageManualTasks: Boolean = false,
+        val shortcut: Shortcut = Shortcut.WITHOUT_MEMORY) {
+        val shortcutUsesMemory get() = shortcut == Shortcut.MEMORY_ONLY || shortcut == Shortcut.MEMORY_AND_CONTROLS
+
+        fun samePermissions(other: State) = mode == other.mode && automaticMemory == other.automaticMemory &&
+            expandedAutomaticMemory == other.expandedAutomaticMemory && shareManualTasks == other.shareManualTasks &&
+            taskManagementEnabled == other.taskManagementEnabled && manageManualTasks == other.manageManualTasks
+
+        val fullAccess: Boolean
+            get() = automaticMemory && shareManualTasks && taskManagementEnabled && manageManualTasks
+    }
     sealed interface AutomaticCandidate {
         data class Note(val title: String, val text: String) : AutomaticCandidate
         data class Task(val card: TaskCard) : AutomaticCandidate
@@ -110,6 +121,19 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }
     }
 
+    fun setShortcut(expected: Version, choice: Shortcut): Boolean = synchronized(lock) {
+        val current = (readLocked() as? Read.Loaded)?.state ?: return false
+        if (current.version != expected || choice == Shortcut.REVIEW) return false
+        if (current.mode == Mode.DISABLED) {
+            return choice == Shortcut.WITHOUT_MEMORY && current.shortcut == Shortcut.REVIEW &&
+                commit(State(Mode.DISABLED, fresh()))
+        }
+        edit(expected) { old, version ->
+            if (choice != Shortcut.WITHOUT_MEMORY && (old.mode != Mode.ENABLED || !old.automaticMemory)) null
+            else old.copy(version = version, shortcut = choice)
+        }
+    }
+
     fun pause(expected: Version): Boolean = edit(expected) { old, version ->
         if (old.mode != Mode.ENABLED) null else old.copy(mode = Mode.PAUSED, version = version)
     }
@@ -117,6 +141,13 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     /** Persist an empty v2 marker: no legacy migration can resurrect deleted data. */
     fun clear(expected: Version): Boolean = edit(expected) { old, _ -> State(old.mode, fresh()) }
     fun disable(expected: Version): Boolean = edit(expected) { _, _ -> State(Mode.DISABLED, fresh()) }
+
+    /** Grant only the four reviewed permissions in a single revision. */
+    fun grantFullAccess(expected: Version): Boolean = edit(expected) { old, version ->
+        if (old.mode != Mode.ENABLED || old.fullAccess) return@edit null
+        old.copy(version = version, automaticMemory = true, shareManualTasks = true,
+            taskManagementEnabled = true, manageManualTasks = true)
+    }
 
     fun setAutomaticMemory(expected: Version, enabled: Boolean): Boolean = synchronized(lock) {
         val state = (readLocked() as? Read.Loaded)?.state ?: return false
@@ -314,7 +345,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         val old = (readLocked() as? Read.Loaded)?.state ?: return false
         if (old.version != expected || old.mode == Mode.DISABLED || old.version.revision == Long.MAX_VALUE) return false
         val next = change(old, expected.copy(revision = expected.revision + 1)) ?: return false
-        commit(next)
+        // Edits to content keep the preference. Permission changes require a new decision.
+        commit(if (old.shortcutUsesMemory && !old.samePermissions(next)) next.copy(shortcut = Shortcut.REVIEW) else next)
     }
 
     private fun commit(state: State): Boolean = runCatching {
@@ -333,7 +365,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     private fun valid(state: State): Boolean {
         val ids = state.notes.map { it.id } + state.tasks.map { it.id }
         val rev = state.version.revision
-        return rev >= 0 && ids.distinct().size == ids.size &&
+        return (!state.shortcutUsesMemory || (state.mode == Mode.ENABLED && state.automaticMemory)) &&
+            rev >= 0 && ids.distinct().size == ids.size &&
             state.notes.size <= 50 && state.tasks.size <= 30 &&
             (!state.manageManualTasks || (state.shareManualTasks && state.taskManagementEnabled)) &&
             ((!state.expandedAutomaticMemory && !state.taskManagementEnabled && !state.shareManualTasks) || state.automaticMemory) &&
@@ -351,6 +384,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
     private fun encode(s: State) = JSONObject().put("schema", 2).put("scope", scope).put("space", space.toString())
         .put("mode", s.mode.name).put("epoch", s.version.epoch.toString()).put("revision", s.version.revision)
         .apply {
+            if (s.shortcut != Shortcut.WITHOUT_MEMORY) put("shortcut", s.shortcut.name)
             if (s.automaticMemory) put("automaticMemory", true)
             if (s.expandedAutomaticMemory) put("expandedAutomaticMemory", true)
             if (s.shareManualTasks) put("shareManualTasks", true)
@@ -367,7 +401,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }))
 
     private fun decode(j: JSONObject): State {
-        j.onlyOptional(setOf("automaticMemory", "expandedAutomaticMemory", "taskManagementEnabled", "shareManualTasks", "manageManualTasks"), "schema", "scope", "space",
+        j.onlyOptional(setOf("shortcut", "automaticMemory", "expandedAutomaticMemory", "taskManagementEnabled", "shareManualTasks", "manageManualTasks"), "schema", "scope", "space",
             "mode", "epoch", "revision", "notes", "tasks")
         require(j.integer("schema") == 2L && j.string("scope") == scope && j.string("space") == space.toString())
         return State(Mode.valueOf(j.string("mode")), Version(uuid(j.string("epoch")), j.integer("revision")),
@@ -388,7 +422,8 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
             expandedAutomaticMemory = j.optionalBool("expandedAutomaticMemory"),
             taskManagementEnabled = j.optionalBool("taskManagementEnabled"),
             shareManualTasks = j.optionalBool("shareManualTasks"),
-            manageManualTasks = j.optionalBool("manageManualTasks"))
+            manageManualTasks = j.optionalBool("manageManualTasks"),
+            shortcut = if (j.has("shortcut")) Shortcut.valueOf(j.string("shortcut")) else Shortcut.WITHOUT_MEMORY)
     }
 
     companion object {
@@ -526,7 +561,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         }
 
         private fun rawProbe(context: Context, space: UUID): MultiNoteStore? {
-            if (!MemoryProbeResume.eligible(context)) return null
+            if (!MemoryAvailability.supported(context)) return null
             val scope = ChatLogin(context).taskMemoryScope() ?: return null
             return MultiNoteStore(context.noBackupFilesDir.toPath().resolve("auvlo-multi-note-v2"), scope, space)
         }

@@ -7,18 +7,24 @@ import java.nio.file.LinkOption
 import java.nio.file.Path
 
 internal object TaskMemoryAccess {
+    const val EXTRA_DEVICE_CONTROLS = "io.github.mariepop13.auvlo.device_controls_for_session"
+    const val EXTRA_REVIEWED_ORIGINAL = "io.github.mariepop13.auvlo.reviewed_original_memory"
+
+    fun shouldReadOriginal(reviewed: Boolean, voice: Boolean, suppressed: Boolean,
+        requestedOtherMemory: Boolean): Boolean = reviewed && voice && !suppressed && !requestedOtherMemory
+
     data class Handle(val scope: String, val store: TaskCardStore)
     fun directory(context: Context): Path =
         context.noBackupFilesDir.toPath().resolve("auvlo-task-card-v1")
 
     fun handle(context: Context): Handle? {
-        if (!MemoryProbeResume.eligible(context)) return null
+        if (!MemoryAvailability.supported(context)) return null
         val scope = ChatLogin(context).taskMemoryScope() ?: return null
         return Handle(scope, TaskCardStore(directory(context), scope))
     }
 
     fun erase(context: Context): Boolean {
-        if (!MemoryProbeResume.eligible(context)) return true
+        if (!MemoryAvailability.supported(context)) return true
         return runCatching {
             val dir = directory(context)
             val erased = TaskCardStore.eraseAll(dir)
@@ -34,8 +40,9 @@ internal object TaskMemoryAccess {
     }
 }
 
-/** Main-thread gate owned by one explicitly started session. A transport receipt never unlocks actions. */
-internal class TaskMemorySession(enabled: Boolean) {
+/** Main-thread gate owned by one explicitly started session. A receipt alone never authorizes actions. */
+internal class TaskMemorySession(enabled: Boolean, controlsRequested: Boolean = false) {
+    private var pendingApproval = enabled && controlsRequested
     var controlsLocked = enabled
         private set
     private var receipt = false
@@ -44,7 +51,14 @@ internal class TaskMemorySession(enabled: Boolean) {
     private var lastAttempt: Long? = null
 
     val canUnlock get() = controlsLocked && receipt
-    fun acknowledge(received: Boolean) { if (controlsLocked) receipt = received }
+    /** Consume the Start decision once, including on a negative receipt. */
+    fun acknowledge(received: Boolean): Boolean {
+        val approved = pendingApproval
+        pendingApproval = false
+        if (controlsLocked) receipt = received
+        return approved && canUnlock
+    }
+
     fun unlock(): Boolean {
         if (!canUnlock) return false
         controlsLocked = false

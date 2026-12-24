@@ -4,7 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.Toast
 import io.github.mariepop13.auvlo.skydive.TaskCard
@@ -12,12 +11,6 @@ import io.github.mariepop13.auvlo.skydive.TaskCardMode
 import io.github.mariepop13.auvlo.skydive.TaskCardStore
 
 internal object TaskCardUi {
-    fun addOptions(activity: Activity, options: PopupMenu, store: TaskCardStore, active: Boolean, onInvalidate: () -> Unit = {}, beforeEnable: () -> Boolean = { true }) {
-        addActions(activity, store, active, onInvalidate, beforeEnable) { label, run ->
-            options.menu.add(label).setOnMenuItemClickListener { run(); true }
-        }
-    }
-
     fun addActions(
         activity: Activity,
         store: TaskCardStore,

@@ -1,6 +1,7 @@
 // Embedded host. Media and signaling stay in Android. Only frame metadata and
 // validated desktop commands cross this boundary. All messages are JSON values.
 const pending = new Map(), alarms = new Map();
+let deviceControlsLocked = false;
 let serial = 0, stream, session, picture;
 function setTimeout(callback, ms) {
   const id = ++serial;
@@ -68,7 +69,9 @@ async function start(config) {
     config.readOnlyTasks.filter(i => Number.isInteger(i) && i >= 0 && i < 4) : [];
   memoryProbe = voice && config.selectedMemory !== true && config.memoryProbe === true && typeof memoryProbeResult === 'function';
   taskCard = memoryProbe && config.taskCard === true;
-  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish);
+  deviceControlsLocked = config.deviceControlsLocked === true;
+  stream = await openSkydive('phone', call, undefined, {sessionId:randomUUID()}, finish,
+    false, undefined, () => deviceControlsLocked);
   session = typedSession({
     voice, instruction:voice ? undefined : config.task,
     send:(event, nonce) => nonce ? sendMessage(JSON.stringify(event), nonce) : sendMessage(JSON.stringify(event)), ready:() => { if (memoryProbe || selectedMemory) memoryProbeReady = true; activate(); }, close:finish,
@@ -149,6 +152,9 @@ async function receiveNative({type, value, id}) {
     await stream.next({video:true});
   } else if (type === 'event') {
     await session.receive(value);
-  } else if (type === 'interrupt') stream?.redirect({forgetPictures:true});
+  } else if (type === 'interrupt') {
+    stream?.redirect({forgetPictures:true});
+    if (value?.deviceControlsLocked === false) deviceControlsLocked = false;
+  }
 }
 globalThis.pump = () => { receiveNative(JSON.parse(takeMessage())).catch(finish); };

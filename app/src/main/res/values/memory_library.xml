@@ -1,12 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="memory_library_title">Memory Library</string>
-    <string name="memory_library_settings">Memory Settings</string>
+    <string name="memory_library_settings">Memory &amp; tasks</string>
+    <string name="library_setup_hint">Enable Library in Start or in Settings → Memory &amp; tasks to use notes and tasks.</string>
+    <string name="memory_settings_hint">To use automatic memory, go to Settings → Memory &amp; tasks.</string>
     <string name="memory_library_back">Back</string>
     <string name="memory_library_disclosure">Notes and tasks are stored on this device. Text is shared with ChatGPT only when you choose context for a session or enable automatic memory. The original task card is separate.</string>
     <string name="memory_library_consent">Enable this local library for your current account? Your existing task card, if present, will be copied without changing the original.</string>
     <string name="memory_library_reenable_consent">Turn the local library back on? It starts empty. Deleted entries won’t be restored, and Auvie’s original task card won’t be copied again.</string>
-    <string name="memory_library_enable">Enable library</string>
+    <string name="memory_library_enable">Enable Library</string>
     <string name="memory_library_disabled">Library off</string>
     <string name="memory_library_disabled_help">Turning it on starts a new, empty library. Auvie’s task card is separate.</string>
     <string name="memory_library_not_setup">Set up your library</string>
@@ -54,7 +56,6 @@
     <string name="memory_library_delete_message">Permanently delete this entry from the local library?</string>
     <string name="memory_library_wipe_error">Could not finish clearing local memory. The library may be blocked for this account until you try signing out again.</string>
     <string name="memory_context_choose">Choose context</string>
-    <string name="memory_context_needs_enabled">Enable or resume the library to choose context for Auvie.</string>
     <string name="memory_context_limits">Select up to two notes and two open tasks. Archived entries and completed tasks are not shared.</string>
     <string name="memory_context_open_tasks">Open tasks</string>
     <string name="memory_context_no_notes">No unarchived notes.</string>

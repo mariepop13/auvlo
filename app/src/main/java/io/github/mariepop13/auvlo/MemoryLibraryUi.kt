@@ -39,12 +39,18 @@ import io.github.mariepop13.auvlo.skydive.TaskCard
 import io.github.mariepop13.auvlo.skydive.TaskMemoryAccess
 import java.util.UUID
 
+internal fun MemoryStart.canRequestDeviceControls(): Boolean = when (this) {
+    is MemoryStart.Manual, is MemoryStart.Automatic -> true
+    is MemoryStart.Original -> card != null && sample == null
+    MemoryStart.Suppress -> false
+}
+
 /** Local General-space library with a separate, opt-in review for the next voice session. */
 internal class MemoryLibraryUi(
     private val activity: Activity,
     private val canUse: () -> Boolean,
     private val sessionActions: (addRow: (Int, () -> Unit) -> Unit, refresh: () -> Unit) -> Unit = { _, _ -> },
-    private val launch: (MemoryStart) -> Unit,
+    private val launch: (MemoryStart, Boolean) -> Unit,
 ) {
     private val initialScope = ChatLogin(activity).taskMemoryScope()
     private fun store(): MultiNoteStore? {
@@ -58,10 +64,12 @@ internal class MemoryLibraryUi(
     private var filter = Filter.ALL
     private var dialog: Dialog? = null
     private var listScroller: ScrollView? = null
-    private enum class Page { HOME, LIBRARY, SETTINGS, EDITOR, SELECT, REVIEW, SUGGESTIONS, ARCHIVE_REVIEW }
+    private enum class Page { START, LIBRARY, SETTINGS, EDITOR, SELECT, REVIEW, SUGGESTIONS, ARCHIVE_REVIEW }
     private var currentPage = Page.LIBRARY
     private var libraryScrollY = 0
-    private var settingsScrollY = 0
+    private var settingsPanel: LinearLayout? = null
+    private var onSettingsChange: () -> Unit = {}
+    private var customizeExpanded = false
     private var selectorScrollY = 0
     private var suggestionsScrollY = 0
     private val selectedNotes = LinkedHashSet<UUID>()
@@ -130,11 +138,8 @@ internal class MemoryLibraryUi(
 
     private fun refreshLibrary() = showLibrary(listScroller?.scrollY ?: libraryScrollY)
 
-    // A one-session choice must never silently revert to automatic sharing on tab changes.
-    private var pendingChoice: MemoryStart? = null
 
     fun dismiss() {
-        pendingChoice = null
         dialog?.dismiss()
     }
 
@@ -190,14 +195,13 @@ internal class MemoryLibraryUi(
         divider()
     }
 
-    fun showHome() = home(pendingChoice)
+    fun showStart() = startReview(null)
 
-    private fun home(preference: MemoryStart?) {
+    private fun startReview(preference: MemoryStart?) {
         val local = store() ?: return dismiss()
         val account = initialScope ?: return dismiss()
         val saved = local.read()
         val state = (saved as? Read.Loaded)?.state
-        val available = state?.mode == Mode.ENABLED
         val scope = MultiNoteContextSelector.Scope(account, MultiNoteStore.GENERAL)
         val automatic = state?.let {
             MultiNoteContextSelector.automaticSelection(MultiNoteContextSelector.Snapshot(scope, it))
@@ -207,9 +211,8 @@ internal class MemoryLibraryUi(
         val choice = preference ?: automatic ?: original ?: MemoryStart.Suppress
         if (!choice.current(activity, local)) {
             Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
-            return home(MemoryStart.Suppress)
+            return startReview(MemoryStart.Suppress)
         }
-        pendingChoice = choice.takeIf { it is MemoryStart.Manual || it == MemoryStart.Suppress }
         val options = stack()
         val preview = stack()
         options.section(R.string.flow_session)
@@ -219,26 +222,34 @@ internal class MemoryLibraryUi(
                 choice -> R.string.flow_selected
                 else -> R.string.flow_use
             }
-            options.choice(id, status, candidate != null) { home(candidate) }
+            options.choice(id, status, candidate != null) { startReview(candidate) }
         }
-        option(R.string.flow_automatic, automatic)
-        options.choice(R.string.flow_choose, when {
-            !available -> R.string.flow_off
-            choice is MemoryStart.Manual -> R.string.flow_selected
-            else -> R.string.flow_use
-        }, available) {
-            if (choice !is MemoryStart.Manual) {
-                selectedNotes.clear()
-                selectedTasks.clear()
-                selectorScrollY = 0
+        when {
+            saved == Read.Invalid -> options.text(label(R.string.memory_library_error))
+            state == null || state.mode == Mode.DISABLED -> enableLibrary(options, state?.version)
+            state.mode == Mode.PAUSED -> {
+                options.text(label(R.string.flow_paused))
+                options.button(R.string.memory_library_resume, primary = true) {
+                    if (store()?.enable(state.version) == true) afterChange() else failed()
+                }
             }
-            showSelector()
+            else -> {
+                if (automatic != null) option(R.string.flow_automatic, automatic)
+                else options.text(label(R.string.memory_settings_hint))
+                options.choice(R.string.flow_choose,
+                    if (choice is MemoryStart.Manual) R.string.flow_selected else R.string.flow_use) {
+                    if (choice !is MemoryStart.Manual) {
+                        selectedNotes.clear()
+                        selectedTasks.clear()
+                        selectorScrollY = 0
+                    }
+                    showSelector()
+                }
+            }
         }
         if (original != null) option(if (original.card != null) R.string.flow_original else R.string.flow_sample, original)
         option(R.string.flow_without, MemoryStart.Suppress)
         options.gap(8)
-        if (!available) options.text(label(if (saved == Read.Invalid) R.string.memory_library_error
-            else R.string.memory_context_needs_enabled))
         val explanation = when (choice) {
             is MemoryStart.Manual -> R.string.memory_context_consent
             is MemoryStart.Automatic -> R.string.flow_auto_help
@@ -279,22 +290,32 @@ internal class MemoryLibraryUi(
             }
         }
         preview.gap(16)
+        // This view belongs to the current review only. Rebuilding it drops the grant.
+        val deviceControls = if (choice.canRequestDeviceControls()) {
+            preview.check(R.string.flow_device_controls, false).apply {
+                filterTouchesWhenObscured = true
+            }.also {
+                preview.text(label(R.string.flow_device_controls_help))
+                preview.gap(8)
+            }
+        } else null
         preview.addView(styledButton(label(if (choice is MemoryStart.Manual)
             R.string.memory_context_start_selected else R.string.flow_start), true) {
             val current = store()
             if (current == null || !choice.current(activity, current)) {
                 Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
-                home(MemoryStart.Suppress)
+                startReview(MemoryStart.Suppress)
             } else {
+                val controlsAllowed = deviceControls?.isChecked == true
                 dismiss()
-                launch(choice)
+                launch(choice, controlsAllowed)
             }
         }.apply {
             filterTouchesWhenObscured = true
             background = tap(accent, 24)
             setTextColor(page)
         }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        screen(R.string.flow_title, split(options, preview), if (choice is MemoryStart.Manual) Page.REVIEW else Page.HOME)
+        screen(R.string.flow_title, split(options, preview), if (choice is MemoryStart.Manual) Page.REVIEW else Page.START)
     }
 
     private fun LinearLayout.taskPreview(goal: String, progress: String, next: String, editable: Boolean) {
@@ -305,8 +326,13 @@ internal class MemoryLibraryUi(
         gap(14)
     }
 
-    private fun showSettings() {
-        val local = store() ?: return dismiss()
+    // Settings owns its scroll view and width. Do not apply the Library dialog insets again.
+    fun renderSettings(panel: LinearLayout, onChange: () -> Unit) {
+        currentPage = Page.SETTINGS
+        settingsPanel = panel
+        onSettingsChange = onChange
+        panel.removeAllViews()
+        val local = store() ?: return panel.text(label(R.string.task_card_scope_missing))
         val first = stack()
         val second = stack()
         val saved = local.read()
@@ -317,7 +343,6 @@ internal class MemoryLibraryUi(
         } else {
             val paused = state.mode == Mode.PAUSED
             if (paused) first.text(label(R.string.flow_paused))
-            first.section(R.string.flow_see)
             fun LinearLayout.permission(id: Int, checked: Boolean, consent: Int, allow: Int, revoke: Int,
                 enabled: Boolean = true, change: (MultiNoteStore, Boolean) -> Boolean) {
                 val value = when (id) {
@@ -333,28 +358,49 @@ internal class MemoryLibraryUi(
                         }.show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
                 }
             }
-            first.permission(R.string.memory_automatic_title, state.automaticMemory, R.string.memory_automatic_consent,
-                R.string.memory_automatic_enable, R.string.flow_auto_off) { s, on -> s.setAutomaticMemory(state.version, on) }
-            first.text(label(R.string.flow_save_help))
-            first.permission(R.string.flow_share, state.shareManualTasks, R.string.memory_share_manual_consent,
-                R.string.memory_share_manual_allow, R.string.flow_share_off, state.automaticMemory) { s, on ->
-                s.setShareManualTasks(state.version, on)
+            first.section(R.string.flow_full_access)
+            if (state.fullAccess) {
+                if (!paused) first.text(label(R.string.flow_full_active), 16f, accent, true)
+            } else if (!paused) {
+                first.text(label(R.string.flow_full_summary))
+                first.addView(styledButton(label(R.string.flow_full_grant), primary = true) {
+                    if (store() == null) return@styledButton failed()
+                    AlertDialog.Builder(themed).setTitle(R.string.flow_full_title)
+                        .setMessage(R.string.flow_full_consent)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.flow_full_allow) { _, _ ->
+                            if (store()?.grantFullAccess(state.version) == true) refreshSettings() else failed()
+                        }.show().getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+                }.apply { filterTouchesWhenObscured = true },
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             }
             first.text(label(R.string.flow_private))
-            first.gap(20)
-            first.section(R.string.flow_change)
-            first.permission(R.string.flow_auvie_edit, state.taskManagementEnabled, R.string.memory_task_management_consent,
-                R.string.memory_task_management_enable, R.string.flow_auvie_off, state.automaticMemory) { s, on ->
-                s.setTaskManagementEnabled(state.version, on)
+            first.disclosure(R.string.flow_customize, initiallyOpen = customizeExpanded,
+                onToggle = { customizeExpanded = it }) {
+                section(R.string.flow_see)
+                permission(R.string.memory_automatic_title, state.automaticMemory, R.string.memory_automatic_consent,
+                    R.string.memory_automatic_enable, R.string.flow_auto_off) { s, on -> s.setAutomaticMemory(state.version, on) }
+                text(label(R.string.flow_save_help))
+                permission(R.string.flow_share, state.shareManualTasks, R.string.memory_share_manual_consent,
+                    R.string.memory_share_manual_allow, R.string.flow_share_off, state.automaticMemory) { s, on ->
+                    s.setShareManualTasks(state.version, on)
+                }
+                gap(20)
+                section(R.string.flow_change)
+                permission(R.string.flow_auvie_edit, state.taskManagementEnabled, R.string.memory_task_management_consent,
+                    R.string.memory_task_management_enable, R.string.flow_auvie_off, state.automaticMemory) { s, on ->
+                    s.setTaskManagementEnabled(state.version, on)
+                }
+                permission(R.string.flow_manual_edit, state.manageManualTasks, R.string.memory_manage_manual_consent,
+                    R.string.memory_manage_manual_allow, R.string.flow_edit_off,
+                    state.shareManualTasks && state.taskManagementEnabled) { s, on ->
+                    s.setManageManualTasks(state.version, on)
+                }
+                gap(8)
+                text(label(manualSummary(state)), 14f, accent)
+                text(label(R.string.flow_archive_help))
             }
-            first.permission(R.string.flow_manual_edit, state.manageManualTasks, R.string.memory_manage_manual_consent,
-                R.string.memory_manage_manual_allow, R.string.flow_edit_off,
-                state.shareManualTasks && state.taskManagementEnabled) { s, on ->
-                s.setManageManualTasks(state.version, on)
-            }
-            first.gap(8)
-            first.text(label(manualSummary(state)), 14f, accent)
-            first.text(label(R.string.flow_archive_help))
+            first.gap(16)
             second.section(R.string.flow_session_limits)
             second.permission(R.string.flow_limits, state.expandedAutomaticMemory, R.string.memory_expanded_consent,
                 R.string.memory_expanded_enable, R.string.flow_limits_off, state.automaticMemory) { s, on ->
@@ -392,15 +438,17 @@ internal class MemoryLibraryUi(
                 }
             }
         }
-        val action = state?.let {
-            val paused = it.mode == Mode.PAUSED
-            val title = if (paused) R.string.flow_resume else R.string.flow_pause
-            title to {
-                val ok = if (paused) store()?.enable(it.version) else store()?.pause(it.version)
+        if (state != null) {
+            val paused = state.mode == Mode.PAUSED
+            first.button(if (paused) R.string.memory_library_resume else R.string.memory_library_pause) {
+                val ok = if (paused) store()?.enable(state.version) else store()?.pause(state.version)
                 if (ok == true) refreshSettings() else failed()
             }
         }
-        screen(R.string.memory_library_settings, split(first, second), Page.SETTINGS, settingsScrollY, action)
+        panel.addView(first)
+        panel.gap(12)
+        panel.addView(second)
+        panel.divider()
     }
 
     private fun manualSummary(state: State) = when {
@@ -412,25 +460,10 @@ internal class MemoryLibraryUi(
         else -> R.string.flow_manual_read
     }
 
-    private fun LinearLayout.disclosure(id: Int, danger: Boolean = false, content: LinearLayout.() -> Unit) {
-        val body = stack().apply { content(); visibility = View.GONE }
-        val toggle = styledButton(label(id), false, destructive = danger) {}.apply {
-            gravity = Gravity.CENTER_VERTICAL or Gravity.START
-            filterTouchesWhenObscured = true
-            var expanded = false
-            fun updateLabel() {
-                text = activity.getString(if (expanded) R.string.flow_open else R.string.flow_closed, label(id))
-                stateDescription = label(if (expanded) R.string.flow_expanded else R.string.flow_collapsed)
-            }
-            updateLabel()
-            setOnClickListener {
-                expanded = !expanded
-                body.visibility = if (expanded) View.VISIBLE else View.GONE
-                updateLabel()
-            }
-        }
-        addView(toggle, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        addView(body)
+    private fun LinearLayout.disclosure(id: Int, danger: Boolean = false, initiallyOpen: Boolean = false,
+        onToggle: (Boolean) -> Unit = {}, content: LinearLayout.() -> Unit) {
+        addSettingsSection(id, nested = true, danger = danger, initiallyOpen = initiallyOpen,
+            onToggle = onToggle) { panel -> panel.content() }
     }
 
     private fun selectorRequest(state: State): MultiNoteContextSelector.Request? {
@@ -442,7 +475,7 @@ internal class MemoryLibraryUi(
     private fun showSelector() {
         val s = store() ?: run { dialog?.dismiss(); return }
         val state = (s.read() as? Read.Loaded)?.state?.takeIf { it.mode == Mode.ENABLED }
-            ?: return showSettings()
+            ?: return startReview(MemoryStart.Suppress)
         val notes = state.notes.filterNot { it.value.archived }
         val tasks = state.tasks.filter { !it.value.archived && it.value.status != Status.DONE }
         selectedNotes.retainAll(notes.map { it.id }.toSet())
@@ -456,7 +489,7 @@ internal class MemoryLibraryUi(
             val existing = (store()?.read() as? Read.Loaded)?.state
             if (existing == null || existing.version != request.version || existing.mode != Mode.ENABLED) {
                 Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
-                showSettings()
+                startReview(MemoryStart.Suppress)
                 return@styledButton
             }
             val context = store()?.let { MultiNoteContextSelector.fromStore(it, request) }
@@ -465,7 +498,7 @@ internal class MemoryLibraryUi(
                 return@styledButton
             }
             selectorScrollY = listScroller?.scrollY ?: 0
-            home(MemoryStart.Manual(request, context))
+            startReview(MemoryStart.Manual(request, context))
         }
         fun updateReview() {
             review.isEnabled = selectedNotes.isNotEmpty() || selectedTasks.isNotEmpty()
@@ -541,7 +574,7 @@ internal class MemoryLibraryUi(
         var add: (() -> Unit)? = null
         when (val saved = s.read()) {
             Read.Invalid -> panel.text(label(R.string.memory_library_error))
-            Read.Missing -> enableLibrary(panel, null)
+            Read.Missing -> panel.text(label(R.string.library_setup_hint))
             is Read.Loaded -> {
                 render(panel, saved.state)
                 if (saved.state.mode != Mode.DISABLED) add = {
@@ -563,12 +596,13 @@ internal class MemoryLibraryUi(
     private fun back() {
         hideKeyboard()
         when (currentPage) {
-            Page.EDITOR, Page.SETTINGS -> showLibrary(libraryScrollY)
-            Page.SELECT -> home(MemoryStart.Suppress)
+            Page.EDITOR -> showLibrary(libraryScrollY)
+            Page.SETTINGS -> Unit // Inline section. The activity handles Back.
+            Page.SELECT -> startReview(MemoryStart.Suppress)
             Page.SUGGESTIONS -> showLibrary(libraryScrollY)
             Page.REVIEW -> showSelector()
             Page.ARCHIVE_REVIEW -> showSuggestions(suggestionsScrollY)
-            Page.LIBRARY, Page.HOME -> dismiss()
+            Page.LIBRARY, Page.START -> dismiss()
         }
     }
 
@@ -587,7 +621,7 @@ internal class MemoryLibraryUi(
         }
         root.isFocusableInTouchMode = true
         root.descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
-        val headerInset = if (destination in listOf(Page.HOME, Page.REVIEW, Page.SETTINGS)) dp(6) else maxOf(dp(4), inset() - dp(12))
+        val headerInset = if (destination in listOf(Page.START, Page.REVIEW)) dp(6) else maxOf(dp(4), inset() - dp(12))
         val header = LinearLayout(activity).apply {
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = dp(56)
@@ -595,13 +629,14 @@ internal class MemoryLibraryUi(
         }
         header.addView(ImageButton(themed).apply {
             setImageResource(R.drawable.ic_memory_library_back)
-            contentDescription = label(R.string.memory_library_back)
+            contentDescription = label(if (destination == Page.LIBRARY || destination == Page.START)
+                R.string.memory_nav_home else R.string.memory_library_back)
             background = tap()
             setOnClickListener { back() }
         }, LinearLayout.LayoutParams(dp(48), dp(48)))
         header.addView(TextView(activity).apply {
             text = label(title)
-            textSize = if (destination == Page.SETTINGS) 19f else 22f
+            textSize = 22f
             setTextColor(ink)
             typeface = Typeface.create(Typeface.DEFAULT, 600, false)
             accessibilityHeadingCompat()
@@ -614,8 +649,6 @@ internal class MemoryLibraryUi(
                 header.addView(styledButton(label(id), primary = true, run = run).apply {
                     textSize = 14f
                     filterTouchesWhenObscured = true
-                    if (id == R.string.flow_pause) contentDescription = label(R.string.memory_library_pause)
-                    if (id == R.string.flow_resume) contentDescription = label(R.string.memory_library_resume)
                 }, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
@@ -626,32 +659,6 @@ internal class MemoryLibraryUi(
         listScroller = scroller
         root.addView(scroller, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         footer?.let { root.addView(it, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
-        if (destination in listOf(Page.LIBRARY, Page.SETTINGS, Page.HOME, Page.REVIEW)) {
-            root.divider()
-            val bar = LinearLayout(activity).apply { setBackgroundColor(surface) }
-            fun nav(id: Int, icon: Int, target: Page, open: () -> Unit) {
-                val active = destination == target || (target == Page.HOME && destination == Page.REVIEW)
-                val button = styledButton(label(id), false, selected = active) {
-                    if (!active && store() != null) {
-                        if (destination == Page.LIBRARY) libraryScrollY = listScroller?.scrollY ?: 0
-                        hideKeyboard()
-                        open()
-                    }
-                }.apply {
-                    textSize = 13f
-                    filterTouchesWhenObscured = true
-                    setCompoundDrawablesRelativeWithIntrinsicBounds(0, icon, 0, 0)
-                    compoundDrawableTintList = ColorStateList.valueOf(if (active) accent else subtle)
-                    compoundDrawablePadding = dp(3)
-                    setPadding(dp(3), dp(6), dp(3), dp(6))
-                }
-                bar.addView(button, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            }
-            nav(R.string.flow_home, R.drawable.ic_memory_home, Page.HOME, ::showHome)
-            nav(R.string.flow_library, R.drawable.ic_memory_library, Page.LIBRARY) { showLibrary(libraryScrollY) }
-            nav(R.string.memory_nav_settings, R.drawable.ic_memory_settings, Page.SETTINGS) { settingsScrollY = 0; showSettings() }
-            root.addView(bar)
-        }
         val windowDialog = dialog ?: Dialog(activity, android.R.style.Theme_Material_NoActionBar).apply {
             requestWindowFeature(Window.FEATURE_NO_TITLE)
             setCanceledOnTouchOutside(false)
@@ -663,7 +670,6 @@ internal class MemoryLibraryUi(
             }
             onBackInvokedDispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, ::back)
             setOnDismissListener {
-                pendingChoice = null
                 selectedTasks.clear()
                 selectedNotes.clear()
                 query = ""
@@ -699,10 +705,10 @@ internal class MemoryLibraryUi(
     }
 
     private fun refreshSettings() {
-        if (currentPage == Page.SETTINGS) {
-            settingsScrollY = listScroller?.scrollY ?: settingsScrollY
-            showSettings()
-        }
+        val panel = settingsPanel ?: return
+        if (currentPage != Page.SETTINGS || store() == null) return
+        renderSettings(panel, onSettingsChange)
+        onSettingsChange()
     }
 
     private fun afterChange() {
@@ -710,7 +716,7 @@ internal class MemoryLibraryUi(
             Page.SETTINGS -> refreshSettings()
             Page.EDITOR -> showLibrary(libraryScrollY)
             Page.LIBRARY -> refreshLibrary()
-            Page.SELECT, Page.REVIEW, Page.HOME -> home(MemoryStart.Suppress)
+            Page.SELECT, Page.REVIEW, Page.START -> startReview(MemoryStart.Suppress)
             Page.SUGGESTIONS -> showSuggestions(suggestionsScrollY)
             Page.ARCHIVE_REVIEW -> showSuggestions(suggestionsScrollY)
         }
@@ -731,7 +737,7 @@ internal class MemoryLibraryUi(
 
     private fun render(panel: LinearLayout, state: State) {
         if (state.mode == Mode.DISABLED) {
-            enableLibrary(panel, state.version)
+            panel.text(label(R.string.library_setup_hint))
             return
         }
         if (state.mode == Mode.PAUSED) {
@@ -911,7 +917,7 @@ internal class MemoryLibraryUi(
     private fun showSuggestions(scrollY: Int = 0) {
         val s = store() ?: run { dialog?.dismiss(); return }
         val state = (s.read() as? Read.Loaded)?.state?.takeUnless { it.mode == Mode.DISABLED }
-            ?: return showSettings()
+            ?: return showLibrary()
         val suggestions = MultiNoteStore.managementSuggestions(state)
         val panel = panel()
         panel.text(label(R.string.memory_manage_suggestions_help), 14f)

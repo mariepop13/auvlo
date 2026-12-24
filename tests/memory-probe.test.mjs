@@ -31,7 +31,7 @@ function peer({enabled = false, callback = false, task = '', card = false, selec
     const native = (type, value, id) => vm.runInContext(
         'receiveNative(' + JSON.stringify({type, value, id}) + ').catch(finish)', context);
     const event = value => native('event', JSON.stringify(value));
-    const start = () => native('start', {id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
+    const start = (deviceControlsLocked = false) => native('start', {deviceControlsLocked, id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
     const created = () => event({type:'session.created', session:{id:'fixture'}});
     const receipt = message => event({type:'input.accepted', delivery:'inference_transport',
         client_event_id:message.event_id, submission_id:message.submission_id});
@@ -295,6 +295,31 @@ function embeddedRecovery() {
     };
     return {p, calls, frame, batch, command, results, reply};
 }
+
+test('locked controls are distinct from expired images and never replay after unlock', async () => {
+    const {p, calls, frame, batch, command, results, reply} = embeddedRecovery();
+    await p.start(true);
+    await p.created();
+    await frame(1);
+    await batch(1, ['blocked-move', move, 1], ['blocked-click', click, 1]);
+    assert.deepEqual(results().map(r => r.code), ['device_controls_locked', 'device_controls_locked']);
+    assert.deepEqual(calls, []);
+    await p.native('interrupt', {deviceControlsLocked:false});
+    assert.deepEqual(calls, []);
+    await command(2, 'expired', click, 1);
+    assert.equal(results().at(-1).code, 'stale_context');
+    await reply('skydive_key_frame', true);
+    await frame(2, 8);
+    const aim = command(3, 'new-move', move, 2);
+    await reply('skydive_cursor', true);
+    await aim;
+    const tap = command(4, 'new-click', click, 2);
+    assert.equal((await reply('click', true)).input_window, 8);
+    await tap;
+    assert.equal(results().at(-1).status, 'succeeded');
+    assert.deepEqual(calls, []);
+    p.stop();
+});
 
 test('embedded stale move and click batch requests a frame at 65 observations and requires new input', async () => {
     const {p, calls, frame, batch, command, results, reply} = embeddedRecovery();

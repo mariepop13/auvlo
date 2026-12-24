@@ -23,7 +23,7 @@
     <string name="controls_wait">Connecting to %1$s…</string>
     <string name="controls_timeout">%1$s didn’t connect. Tap Start to try again.</string>
     <string name="controls_hint">Tap %1$s.\nBlocked? Return to %2$s.</string>
-    <string name="home_credit">Based on Joyride by <a href="https://github.com/fundotinc/joyride">fun.inc</a>\nFork by <a href="https://github.com/mariepop13/auvlo">mariepop13</a>\nNot affiliated with OpenAI</string>
+    <string name="home_credit">Based on Joyride by fun.inc\nFork by <a href="https://github.com/mariepop13/auvlo">mariepop13</a>\nNot affiliated with OpenAI</string>
     <string name="more_options">More options</string>
     <string name="replay_setup">Replay setup</string>
     <string name="sign_out">Sign out</string>
