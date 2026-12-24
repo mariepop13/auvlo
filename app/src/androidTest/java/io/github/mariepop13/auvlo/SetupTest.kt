@@ -258,7 +258,7 @@ class SetupTest {
         }
     }
 
-    @Test fun homeCreditLinksOnlyTheTwoAttributionNames() {
+    @Test fun homeCreditKeepsOriginalAuthorAsPlainTextAndLinksOnlyAuvlo() {
         InstrumentationRegistry.getInstrumentation().runOnMainSync {
             val opened = mutableListOf<Intent>()
             val host = object : ContextWrapper(context) {
@@ -269,8 +269,8 @@ class SetupTest {
                 movementMethod = LinkMovementMethod.getInstance()
             }
             val text = credit.text as Spanned
+            assertTrue(text.toString().startsWith("Based on Joyride by fun.inc\n"))
             val expected = listOf(
-                "fun.inc" to "https://github.com/fundotinc/joyride",
                 "mariepop13" to "https://github.com/mariepop13/auvlo",
             )
             val links = credit.urls.sortedBy(text::getSpanStart)
@@ -279,7 +279,7 @@ class SetupTest {
             })
             assertTrue(credit.movementMethod is LinkMovementMethod)
             assertTrue(opened.isEmpty())
-            // ContextWrapper intercepts both intents; no external app or network is used.
+            // ContextWrapper intercepts the intent without opening another app.
             links.forEach { it.onClick(credit) }
             assertEquals(expected.map { Intent.ACTION_VIEW to it.second },
                 opened.map { it.action to it.dataString })

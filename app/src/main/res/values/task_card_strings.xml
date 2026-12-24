@@ -18,6 +18,7 @@
     <string name="task_card_disable_message">Turn off task memory and erase its card on this phone? This cannot recall anything already sent.</string>
     <string name="task_card_scope_missing">Task memory unavailable for this sign-in</string>
     <string name="task_card_saved">Task card saved locally.</string>
+    <string name="memory_controls_unconfirmed">Memory delivery unconfirmed. Device controls stay locked. Start a new session to try again.</string>
     <string name="task_card_locked">Memory: device controls locked</string>
     <string name="task_card_unlock">Enable device controls</string>
     <string name="task_card_unlock_message">Enable device controls for this session? The remembered next step is only context. Only enable controls when you want Auvie to act on your current request.</string>

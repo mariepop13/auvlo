@@ -66,7 +66,7 @@ export async function observeWindow(observe, signal) {
   }
 }
 
-export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel) {
+export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, controlsLocked) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
@@ -439,7 +439,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined);
+  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, controlsLocked);
   async function receive(event, report, skip = false) {
     active();
     try { return await events.receive(event, report, skip); }

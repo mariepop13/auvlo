@@ -1,8 +1,18 @@
 # Multi-note memory and selected session context
 
 The Memory Library uses an application-private, no-backup v2 store in the
-Auvlo Memory Preview build. The ordinary unselected Auvie start retains its existing
-single-card behavior.
+Auvlo and Auvlo Memory Preview builds. Sharing the original task card requires a reviewed choice on Home.
+Widget and Quick Settings starts skip saved memory by default. Both use the same
+account-specific choice in Settings → Quick access → Shortcut sessions.
+Explicitly saving automatic memory with or without phone controls lets future
+shortcut starts use a fresh automatic selection without displaying Start.
+They never reuse handpicked items or the original card. Android sharing prompts
+still apply. Phone controls with memory require a matching receipt.
+Changing memory permissions or pausing the library invalidates this automatic
+choice and routes shortcuts back to Start until a new preference is saved.
+An absent shortcut field means the original no-memory behavior. Older test
+builds with strict readers may reject the new optional field. Use a forward
+update to retain the library.
 
 A store is scoped to a verified account and a local space. It separates notes
 (title, text, tags) and tasks (objective, progress, next step, status) and supports
@@ -23,8 +33,7 @@ external-process writers are not supported. Manual edits can change v2 content. 
 add bounded candidates. The manually selected transport does not request
 annotations or save anything Auvie says or does.
 
-The Memory Library preview now exposes General from the idle menu of the exact
-Memory Probe package only. It requests explicit library opt-in, copies a valid
+Open General from the Library while Auvlo or Memory Preview is idle. It requests explicit library opt-in, copies a valid
 existing card once, and clearly distinguishes local library edits from the
 original card still used by Auvie. General is the sole accessible v2 space; its
 data and temporary writes are removed for the verified outgoing account on
@@ -41,8 +50,7 @@ unwritable. Sign-out still clears the login even if local cleanup reports failur
 
 ## Review before starting from Home
 
-In Memory Preview, Start opens the session review. Library and Settings also
-link to this review through Home. Automatic shows the exact scoped excerpts
+In both builds, Start opens the session review. Open **Settings → Memory & tasks** from Home to manage library permissions, limits and local data. Library opens directly to Notes and Tasks. Back from the library root returns to the main screen without opening a session review. Automatic shows the exact scoped excerpts
 and task permissions. Choose items opens a read-only picker for one session.
 Without memory skips all library entries, the original card and test data.
 The separate original card or developer sample appears only when applicable.
@@ -73,22 +81,34 @@ nonblocking local data-channel enqueue. Stop cancels anything that has not
 reached that enqueue; it cannot withdraw data already sent. The selection is
 never retried on reconnect, process recreation, a missing receipt, or failure.
 An invalid selected attempt does not send the old v1 card. The existing
-control lock remains active; a valid receipt only enables the user's existing
-explicit unlock action. Failure leaves controls locked; end the session and
+control lock requires both a matching receipt and explicit approval. Check
+**Enable device controls for this session** in Start or enable controls later
+from the session menu. Approval resets on each review. Unlocking clears
+earlier images and cancels pending input. Locked gestures report
+`device_controls_locked` separately from `stale_context`. Failure leaves controls locked; end the session and
 review a fresh selection rather than retrying it in place.
 
-## Automatic memory in the preview
+## Full access and individual permissions
+
+In **Settings → Memory & tasks**, **Give Auvie full access** asks once before enabling automatic
+memory, reading manual tasks, editing tasks saved by Auvie and editing manual
+tasks. **Customize access** lets you change each permission independently,
+subject to the dependencies below. Cancel leaves all settings unchanged.
+The library must be active. Expanded limits require their own consent.
+Manual notes stay out of automatic context. Read-only tasks stay protected
+and pinned tasks cannot be archived. Auvie cannot delete tasks.
+
+## Automatic memory
 
 Automatic memory is off by default. A single separate opt-in covers local
 Auvie-saved entries and the bounded startup recap of eligible Auvie-saved entries.
-A deliberate Home voice Start activates it; widget, quick tile, and reconnect
-do not. Manual selected context wins for that session and has no writeback.
+Activate it from Home or a separately authorized shortcut. Reconnecting does not resubmit the recap. Manual selected context wins for that session and has no writeback.
 Start without memory skips both library and legacy memory. A no-memory session uses the ordinary non-memory device-action protections.
 
 The existing typed channel sends setup and, when applicable, a bounded recap
 under the exact account/library epoch guard. The phone only accepts a small
 versioned annotation from a matching live session/window after the setup
-receipt. Acceptance does not unlock device actions. Standard automatic memory allows
+receipt. Acceptance alone cannot unlock device actions. Standard automatic memory allows
 at most four attempted candidates per session, at least four seconds apart, and does not
 retry after Stop, return to the network, invalidation, or a missing receipt.
 No raw transcript, camera content, or new API is requested or stored by this
@@ -128,7 +148,7 @@ storage quotas; archiving helps organize recall rather than freeing space.
 
 ## Manual tasks
 
-Both permissions default to off. In Memory settings, enable Automatic memory
+Both permissions default to off. In **Settings → Memory & tasks**, enable Automatic memory
 and Read my manual tasks to include open manual tasks in the same
 bounded recap as Auvie tasks. Manual notes remain excluded. The recap may be
 partial. Start a new Home session after changing permissions.

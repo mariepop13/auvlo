@@ -73,6 +73,15 @@ internal class MemoryProbeNote(private val directory: Path) {
     }
 }
 
+internal object MemoryAvailability {
+    fun supported(packageName: String, debuggable: Boolean): Boolean =
+        (packageName == "io.github.mariepop13.auvlo" && !debuggable) ||
+            MemoryProbeResume.eligible(packageName, debuggable)
+
+    fun supported(context: Context): Boolean = supported(context.packageName,
+        context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+}
+
 internal object MemoryProbeResume {
     fun eligible(packageName: String, debuggable: Boolean) =
         packageName == "io.github.mariepop13.auvlo.memorypreview" && debuggable

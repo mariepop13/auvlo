@@ -1,5 +1,6 @@
 package io.github.mariepop13.auvlo
 
+import io.github.mariepop13.auvlo.skydive.MemoryAvailability
 import io.github.mariepop13.auvlo.skydive.MemoryProbeAttempt
 import io.github.mariepop13.auvlo.skydive.MemoryProbeCapture
 import io.github.mariepop13.auvlo.skydive.MemoryProbeNote
@@ -40,6 +41,20 @@ class MemoryProbeResumeTest {
         assertFalse(MemoryProbeResume.eligible("io.github.mariepop13.auvlo.debug", true))
         assertFalse(MemoryProbeResume.eligible("io.github.mariepop13.auvlo", true))
         assertFalse(MemoryProbeResume.eligible("inc.fun.joyride.memorypreview", true))
+    }
+
+    @Test fun productionReleaseAndExactDebugPreviewSupportMemory() {
+        val production = "io.github.mariepop13.auvlo"
+        val preview = "$production.memorypreview"
+        assertTrue(MemoryAvailability.supported(production, false))
+        assertTrue(MemoryAvailability.supported(preview, true))
+        assertFalse(MemoryAvailability.supported(production, true))
+        assertFalse(MemoryAvailability.supported(preview, false))
+        assertFalse(MemoryAvailability.supported("$production.debug", true))
+        assertFalse(MemoryAvailability.supported("inc.fun.joyride.memorypreview", true))
+
+        assertFalse(MemoryProbeResume.eligible(production, false))
+        assertTrue(MemoryProbeResume.eligible(preview, true))
     }
 
     @Test fun notReadyInactiveTypedAndOrdinaryAppCannotTransmit() {

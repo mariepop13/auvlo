@@ -25,6 +25,129 @@ class MemoryStartTest {
         assertTrue(store.setTaskManagementEnabled(state().version, true))
     }
 
+    @Test fun shortcutDefaultsToNoMemoryAndDoesNotGrantLibraryPermissions() {
+        val before = state()
+        assertEquals(Shortcut.WITHOUT_MEMORY, before.shortcut)
+        assertTrue(store.setShortcut(before.version, Shortcut.MEMORY_ONLY))
+        assertEquals(before.copy(version = state().version, shortcut = Shortcut.MEMORY_ONLY), state())
+        assertFalse(store.setShortcut(before.version, Shortcut.MEMORY_AND_CONTROLS))
+        assertNotNull(store.putNote(state().version, Note("Private", "Manual")))
+        assertEquals(Shortcut.MEMORY_ONLY, state().shortcut)
+        assertTrue(review().reviewed.context?.notes.isNullOrEmpty())
+    }
+
+    @Test fun changingShortcutInvalidatesPendingSessionAndDoesNotCrossAccounts() {
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_AND_CONTROLS))
+        val selection = review()
+        assertEquals(Shortcut.MEMORY_AND_CONTROLS, state().shortcut)
+        assertFalse(selection.matches(MultiNoteStore(temporary.root.toPath(), "b".repeat(64), scope.space)))
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_ONLY))
+        assertFalse(selection.matches(store))
+        assertTrue(store.setShortcut(state().version, Shortcut.WITHOUT_MEMORY))
+        assertTrue(state().automaticMemory)
+    }
+
+    @Test fun shortcutConsentCannotReturnAfterRevocationOrPause() {
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_AND_CONTROLS))
+        assertTrue(store.setAutomaticMemory(state().version, false))
+        assertEquals(Shortcut.REVIEW, state().shortcut)
+        assertFalse(store.setShortcut(state().version, Shortcut.MEMORY_ONLY))
+        assertTrue(store.setAutomaticMemory(state().version, true))
+        assertEquals(Shortcut.REVIEW, state().shortcut)
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_ONLY))
+        assertTrue(store.grantFullAccess(state().version))
+        assertEquals(Shortcut.REVIEW, state().shortcut)
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_AND_CONTROLS))
+        assertTrue(store.pause(state().version))
+        assertFalse(store.setShortcut(state().version, Shortcut.MEMORY_AND_CONTROLS))
+        assertTrue(store.enable(state().version))
+        assertEquals(Shortcut.REVIEW, state().shortcut)
+    }
+
+    @Test fun disablingLibraryLeavesNoAutomaticShortcutAndAllowsExplicitReset() {
+        assertTrue(store.setShortcut(state().version, Shortcut.MEMORY_ONLY))
+        assertTrue(store.disable(state().version))
+        assertEquals(Shortcut.REVIEW, state().shortcut)
+        assertFalse(store.setShortcut(state().version, Shortcut.MEMORY_AND_CONTROLS))
+        assertTrue(store.setShortcut(state().version, Shortcut.WITHOUT_MEMORY))
+        assertEquals(Mode.DISABLED, state().mode)
+        assertEquals(Shortcut.WITHOUT_MEMORY, state().shortcut)
+    }
+
+    @Test fun onlyReviewedMemoryCanOfferSessionControls() {
+        assertTrue(review().canRequestDeviceControls())
+        assertFalse(MemoryStart.Suppress.canRequestDeviceControls())
+        val sample = MemoryStart.Original(scope.account, null, "sample", false)
+        assertFalse(sample.canRequestDeviceControls())
+        val card = io.github.mariepop13.auvlo.skydive.TaskCardState(
+            io.github.mariepop13.auvlo.skydive.TaskCardMode.ENABLED, null)
+        assertTrue(sample.copy(card = card, sample = null).canRequestDeviceControls())
+    }
+
+    @Test fun fullAccessIsOneRevisionAndCustomRevocationInvalidatesReview() {
+        assertTrue(store.setAutomaticMemory(state().version, false))
+        val before = state()
+        assertTrue(store.grantFullAccess(before.version))
+        val after = state()
+        assertEquals(before.copy(version = before.version.copy(revision = before.version.revision + 1),
+            automaticMemory = true, shareManualTasks = true, taskManagementEnabled = true,
+            manageManualTasks = true), after)
+        assertTrue(after.fullAccess)
+        val reviewed = review()
+        assertTrue(store.setManageManualTasks(after.version, false))
+        assertFalse(state().fullAccess)
+        assertTrue(state().shareManualTasks && state().taskManagementEnabled)
+        assertFalse(reviewed.matches(store))
+        assertFalse(store.grantFullAccess(after.version))
+        assertFalse(state().manageManualTasks)
+    }
+
+    @Test fun fullAccessRefusesPausedAndDisabledLibrariesAndKeepsLimits() {
+        assertTrue(store.setExpandedAutomaticMemory(state().version, true))
+        assertTrue(store.pause(state().version))
+        val paused = state()
+        assertFalse(store.grantFullAccess(paused.version))
+        assertEquals(paused, state())
+        assertTrue(store.enable(paused.version))
+        assertTrue(store.grantFullAccess(state().version))
+        assertTrue(state().expandedAutomaticMemory)
+        assertTrue(store.disable(state().version))
+        assertFalse(store.grantFullAccess(state().version))
+        assertFalse(state().fullAccess)
+    }
+
+    @Test fun fullAccessKeepsManualNotesPrivateAndRestrictedTasksReadOnly() {
+        val card = TaskCard("Garden", "Watered", "Read `plan`")
+        assertNotNull(store.putNote(state().version, Note("Map", "West gate", pinned = true)))
+        assertNotNull(store.putTask(state().version, Task(card, pinned = true)))
+        assertTrue(store.grantFullAccess(state().version))
+        val start = review()
+        val context = requireNotNull(start.reviewed.context)
+        assertTrue(context.notes.isEmpty())
+        assertEquals("Garden", context.tasks.single().goal)
+        assertFalse(start.canEdit(0))
+        assertTrue(store.setShareManualTasks(state().version, false))
+        assertFalse(state().manageManualTasks)
+        assertNull(review().reviewed.context)
+    }
+
+    @Test fun enablingLibraryFromStartDoesNotGrantSharingOrEditing() {
+        val local = MultiNoteStore(temporary.newFolder().toPath(), scope.account, scope.space)
+        val legacy = temporary.newFolder().toPath()
+        assertTrue(MultiNoteStore.enablePreview(local, legacy))
+        fun checkPrivate() {
+            val saved = (local.read() as Read.Loaded).state
+            assertEquals(Mode.ENABLED, saved.mode)
+            assertFalse(saved.automaticMemory || saved.expandedAutomaticMemory)
+            assertFalse(saved.taskManagementEnabled || saved.shareManualTasks || saved.manageManualTasks)
+            assertNull(Selector.automaticSelection(local, scope))
+        }
+        checkPrivate()
+        assertTrue(local.disable((local.read() as Read.Loaded).state.version))
+        assertTrue(local.enable((local.read() as Read.Loaded).state.version))
+        checkPrivate()
+    }
+
     @Test fun editLabelsFollowExactlyTheDeliveredOrderAndRevocationInvalidatesThePreview() {
         val seed = TaskCard("Garden", "Watered", "Plant seeds")
         assertEquals(AutomaticStatus.SAVED, store.applyAutomaticCandidate(scope.account, scope.space,
@@ -109,6 +232,7 @@ class MemoryStartTest {
         val request = Selector.Request(scope, state().version, listOf(id), emptyList())
         val context = requireNotNull(Selector.fromStore(store, request))
         val start = MemoryStart.Manual(request, context)
+        assertTrue(start.canRequestDeviceControls())
         assertTrue(start.matches(store))
         assertFalse(start.copy(reviewed = context.copy(serialized = "{}")).matches(store))
         assertNotNull(store.putNote(state().version, Note("Map", "East gate"), id))

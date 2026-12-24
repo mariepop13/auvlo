@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.0
+
+- Meet Auvie on a home screen that adapts to folded and unfolded displays.
+- Keep notes and tasks on your phone. Review context before sharing and choose separately whether Auvie can read or edit manual tasks.
+- Manage library permissions, limits and local data in Settings → Memory & tasks.
+- Save an optional memory and phone control preference for the Quick Settings tile and home screen widget.
+- Choose phone controls separately for each memory session in Start. Locked gestures and expired images have distinct results.
+- Request a fresh screen image after an outdated pointer command. Skipped clicks are never replayed.
+- Install Auvlo separately from Joyride and Memory Preview. No sign-in or memory data transfers automatically.
+
 ## 0.1.27
 
 - Install the same APK on 32-bit and 64-bit ARM phones running Android 13 or later.
