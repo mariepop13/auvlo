@@ -1,0 +1,1 @@
+Meet Auvie on a home screen designed for phones and foldables. Review optional notes and tasks before each session. Choose separately whether Auvie can read or edit manual tasks. Auvlo requests a fresh image after a stale click without replaying it.
