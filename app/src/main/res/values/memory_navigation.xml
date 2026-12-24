@@ -1,0 +1,31 @@
+<resources>
+    <string name="memory_nav_home">Back to Home</string>
+    <string name="memory_nav_settings">Settings</string>
+    <string name="memory_nav_session">Session and display</string>
+    <string name="memory_nav_quick_access">Quick access</string>
+    <string name="memory_nav_notifications">Notifications</string>
+    <string name="memory_nav_notification_settings">Session notifications</string>
+    <string name="memory_nav_account">Account</string>
+    <string name="memory_nav_developer">Developer options</string>
+    <string name="memory_nav_back_to_settings">Back to settings</string>
+    <string name="memory_nav_add_widget">Add home screen widget</string>
+    <string name="memory_nav_add_tile">Add Quick Settings tile</string>
+    <string name="memory_nav_experiments">Memory experiments</string>
+    <string name="memory_nav_advanced">Advanced</string>
+    <string name="memory_nav_setup">Setup</string>
+    <string name="memory_nav_sign_out_category">On this device</string>
+    <string name="memory_nav_switch_warning">Continuing deletes the notes and tasks in this app, Auvie’s saved task card, and memory experiment data for this account before sign-in opens. These will not come back if you cancel sign-in.</string>
+    <string name="memory_nav_switch_confirm">Clear memory and continue</string>
+    <string name="memory_nav_sign_out_warning">Signing out clears the memory stored on this device.</string>
+    <string name="shortcut_title">Shortcut sessions</string>
+    <string name="shortcut_default">Without memory · Phone controls on</string>
+    <string name="shortcut_memory">Automatic memory · Phone controls off</string>
+    <string name="shortcut_both">Automatic memory · Phone controls on</string>
+    <string name="shortcut_review">Review in Start until you choose again</string>
+    <string name="shortcut_setup">The Quick Settings tile and home screen widget start without memory, with phone controls on. To use memory, enable the Library in Start and turn on Automatic memory in Settings → Memory &amp; tasks.</string>
+    <string name="shortcut_default_help">Each time you use the tile or widget, Auvie can tap, scroll and type without receiving or saving library items.</string>
+    <string name="shortcut_disclosure">Each time you use the Quick Settings tile or home screen widget, Auvlo will send an automatic recap to ChatGPT without showing Start. Auvie can save memories and manage tasks within your existing permissions. Manual notes stay private.\n\n%1$s\n\nChange this anytime in Quick access.</string>
+    <string name="shortcut_memory_help">Phone controls stay locked unless you enable them during the session.</string>
+    <string name="shortcut_both_help">After receipt is confirmed, Auvie can tap, scroll and type in apps on your phone for each shortcut session.</string>
+    <string name="shortcut_save">Save for both shortcuts</string>
+</resources>

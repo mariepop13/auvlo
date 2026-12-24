@@ -1,40 +1,57 @@
-# <img src="docs/icon.svg" width="40" height="40" align="absmiddle" alt=""> Joyride
+<p align="center">
+  <img src="app/src/main/res/drawable-nodpi/auvlo_manta.png" width="156" alt="Auvie, a smiling turquoise manta ray">
+</p>
+<h1 align="center">Auvlo</h1>
+<p align="center"><strong>Talk to Auvie while you use your Android phone.</strong></p>
+<p align="center"><a href="https://github.com/mariepop13/auvlo/releases/latest/download/auvlo.apk"><strong>Download Auvlo APK</strong></a> · <a href="#get-started">Get started</a> · <a href="#memory-and-tasks">Memory and tasks</a> · <a href="#develop">Build locally</a></p>
 
-An experimental port of OpenAI's Skydive to Android. **[Install Here](https://github.com/fundotinc/joyride/releases/latest)**
+“Where do I turn off notifications for this app?” Start a voice session and ask Auvie to show you. The little manta follows the pointer so you can see where Auvie is working. Tap **Stop** when you’re done.
 
-Joyride requires access to OpenAI’s Skydive, which is currently available to **ChatGPT Pro** users in supported regions outside the EU, Switzerland and the UK. See the [OpenAI announcement](https://openai.com/index/meet-skydive/) for full eligibility criteria.
+Auvlo is an independent Android fork of [Joyride](https://github.com/fundotinc/joyride). It uses OpenAI’s Skydive service and is not affiliated with OpenAI.
 
-The same APK works on 32-bit and 64-bit ARM phones running **Android 13 or later**.
+## Get started
 
-[![Discord](https://img.shields.io/discord/1544483755685585028?label=Discord&logo=discord&logoColor=white&color=5865F2)](https://discord.gg/qYBbGmwBhr)
+You need an **Android 13 or newer** ARM phone (32-bit or 64-bit) and a ChatGPT account with [Skydive access](https://openai.com/index/meet-skydive/). One APK supports both ARM architectures.
 
-https://github.com/user-attachments/assets/b813320c-8d24-4f45-96f4-c1636f3f0c61
+Open the [latest release](https://github.com/mariepop13/auvlo/releases/latest) and download **auvlo.apk** under Assets. Open the file on your phone and follow the Android installation prompts. The source archives and checksum are optional. To verify the download on Linux, save **auvlo.apk.sha256** beside the APK and run `sha256sum -c auvlo.apk.sha256`.
 
-[Install the latest APK](https://github.com/fundotinc/joyride/releases/latest)
+Auvlo installs alongside Joyride and Memory Preview. Sign in again and review permissions. Your preview notes and tasks stay in the preview app.
 
-## How to use
+1. Open Auvlo and tap the bubble three times to meet Auvie.
+2. Sign in with ChatGPT. Choose **Enable app access** and select the accessibility service matching your build. On Samsung Galaxy, look under **Accessibility → Installed apps**.
+3. Return to Auvlo, tap **Start**, review what Auvie will receive and confirm the Android sharing prompt.
+4. Return to the app and tap **Stop** to end the session. Sessions end automatically after ten minutes.
 
-1. Unpack the Joyride package.
-2. Sign in with ChatGPT.
-3. Tap **Enable app access**, then turn on [**Joyride Controls**](docs/controls.jpg) in Android’s Accessibility settings.
-4. Tap **Start**.
+**What you share.** During a session, the service receives your screen and microphone audio. Android Accessibility lets Auvlo read the focused window, tap, swipe and enter text. Muting the microphone leaves screen sharing and controls active. Avoid opening sensitive information during a session.
 
-On Samsung Galaxy, go to **Accessibility → Installed apps → Joyride Controls** and turn on the top switch.
+**Shortcuts.** Use Settings or the overflow menu to add a Quick Settings tile or home screen widget, enable session notifications, or choose a discreet cursor. By default, both shortcuts start without memory and allow phone controls. To change both, go to **Settings → Quick access → Shortcut sessions**. With Automatic memory enabled, choose memory alone or memory with phone controls. Confirm once to share eligible recaps on future shortcut starts without seeing Start. Changing memory permissions returns these shortcuts to Start for review. The widget hides while a session is active. The tile and notification can stop an active session.
 
-To launch from Quick Settings, open the **•••** menu, choose **Add to Quick Settings**, and confirm. Tap the Joyride tile to start a session. When it shows **Active**, tap it again to stop sharing.
+## Memory and tasks
 
-To add a home screen widget, open the **•••** menu and choose [**Add Widget to Home**](docs/widget.png). Tap Joy in the widget to start a session. The widget stays empty until the session ends and Joy returns.
+In **Auvlo**, start from Home to see what Auvie will receive before you share your screen. Memory is optional. Tap **Enable Library** on the session review screen to set it up. Automatic sharing stays off until you enable it in **Settings → Memory & tasks**. Choose **Full access** to approve automatic memory and task permissions together, or **Customize access** to choose them individually. Manual notes are never shared automatically. For example, keep a task called “Crochet” with “Finish row 20” as the next step.
 
-During a session, Joyride shares your screen and microphone audio with OpenAI. Return to Joyride and tap **Stop** to end sharing. Sessions end automatically after 10 minutes.
+| Session choice | What happens |
+| --- | --- |
+| **Automatic** | With consent, Auvie receives a limited recap and can save new entries. Reading and editing manual tasks have separate permissions. |
+| **Choose items** | Review specific notes and tasks for one read-only session. |
+| **Original task card** | Review and share the original card when available, without library entries. |
+| **Without memory** | Skip the library and original task card for this session. |
 
-Choose **••• → Mute microphone** in Joyride while connecting or during a call. Screen sharing and remote control continue. Choose **Unmute microphone** in the same menu to speak again.
+**Enable device controls for this session** starts unchecked when you review memory. Check it to let Auvie tap, scroll and type after the service confirms receipt. You can also enable controls later from the session menu. **Full access** applies to memory only. **Without memory** keeps the usual phone controls.
+
+The Library stores entries on this phone. Context included in a session is sent to the service. Auvie can misunderstand a request, so check saved changes in **Library**. Archived tasks can be restored. Read the [memory guide](docs/multi-note-memory.md) for limits and consent details.
 
 ## Develop
 
 Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAVA_HOME` and `ANDROID_HOME`.
 
-For a debug build, run `./gradlew assembleDebug` and install `app/build/outputs/apk/debug/app-debug.apk`.
-Look for **Joyride Dev** and **Joyride Controls (Dev)** when testing alongside the release app.
+| Local build | Gradle task | Application ID |
+| --- | --- | --- |
+| Auvlo Dev | `:app:assembleDebug` | `io.github.mariepop13.auvlo.debug` |
+| Auvlo Memory Preview | `:app:assembleMemoryPreview` | `io.github.mariepop13.auvlo.memorypreview` |
+| Auvlo | `:app:assembleRelease` | `io.github.mariepop13.auvlo` |
+
+Run `./gradlew` with the task you want and find the APK under `app/build/outputs/apk/`. Auvlo and Memory Preview offer the optional library. Developer samples are exclusive to Memory Preview. Each application ID has separate storage. Updating an existing install requires the matching ID and signing certificate. Android installs these variants alongside existing installations with different IDs. They start with their own storage and require sign-in and permissions.
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
@@ -46,10 +63,10 @@ The [device benchmark](docs/benchmark.md) runs locally without a ChatGPT account
 
 ## Release
 
-Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Point `SKYDROID_KEY_DIR` (default `~/.local/share/skydroid`) at the original `release.p12` (alias `skydroid`) and its one-line `password` file.
+Bump `versionCode` and `versionName` in `app/build.gradle.kts`. Use the dedicated Auvlo PKCS12 keystore `release.p12` (alias `auvlo`) and a one-line `password` file in `~/.local/share/auvlo/signing` or set `AUVLO_KEY_DIR` to a private directory outside the repository. Back up the encrypted keystore offline and keep the password separately. Updates require the same signing key.
 
-Run `./scripts/release.sh` to test, sign, and verify. Attach `joyride.apk` and `joyride.apk.sha256` from `app/build/outputs/apk/release/` to a private GitHub Release.
+Run `./scripts/release.sh` to test, sign, and verify. Gradle produces an unsigned APK. The script signs it locally after validation. Attach only `auvlo.apk` and `auvlo.apk.sha256` from `app/build/outputs/apk/release/` to a draft GitHub Release. Verify the tag, certificate and both assets before publishing.
 
----
+## Credits
 
-[MIT License](LICENSE). Made by [fun.inc](https://fun.inc/). Not affiliated with OpenAI.
+Auvlo is maintained by [mariepop13](https://github.com/mariepop13). Based on [Joyride by fun.inc](https://github.com/fundotinc/joyride) under the [MIT License](LICENSE). The setup renderer and animation adapt [nOS artwork and code under Apache 2.0](app/src/main/assets/licenses/nos-setup.txt). See **About Auvlo → Open-source licenses** in the app.

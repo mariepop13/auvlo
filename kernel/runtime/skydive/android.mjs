@@ -66,13 +66,14 @@ export async function observeWindow(observe, signal) {
   }
 }
 
-export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel) {
+export async function openSkydive(app, call, signal, task, onFailure, retainDisplay = false, onLabel, controlsLocked) {
   if (typeof app !== 'string' || !app.trim()) throw Error('App required');
   const {sessionId, threadId} = skydiveTask(task);
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
   let stopped, reading = false, acting = false, cursor, frame, stream_id, showCursor, foreground, wheel;
   let drag, edit, sleeping, modifierTimer, modifiers = [];
-  let liveVoice = false, ink = false;
+  let liveVoice = false, ink = false, embedded = false;
+  let lastStaleRefresh = -Infinity;
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
   const pictures = new Map();
   function endDrag() {
@@ -107,6 +108,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     stream_id = state.stream_id;
     showCursor = state.cursor === true;
     foreground = state.foreground === true;
+    embedded = foreground && state.embedded === true;
     liveVoice = foreground && state.live_voice === true;
     ink = foreground && state.ink === true;
     wheel = !foreground && state.wheel === true;
@@ -117,6 +119,16 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   async function requestKeyFrame() {
     active();
     return refresh ??= rpc('skydive_key_frame', {stream_id}).finally(() => { refresh = undefined; });
+  }
+  function interruptStaleInput(pointer) {
+    const refreshPointer = pointer && !drag && !modifiers.length;
+    events.interrupt();
+    if (!refreshPointer || !embedded || stopped) return;
+    const now = Date.now();
+    if (now >= lastStaleRefresh && now - lastStaleRefresh < 1000) return;
+    lastStaleRefresh = now;
+    // Still report skipped input if a new observation is unavailable.
+    void requestKeyFrame().catch(() => {});
   }
   async function next({video = false, keyFrame = false, publish} = {}) {
     const mimeType = video ? 'video/avc' : 'image/jpeg';
@@ -217,7 +229,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
         const accepted = await rpc(op.method ?? 'skydive_cursor', params);
         if (accepted === false) {
           pictures.clear();
-          events.interrupt();
+          interruptStaleInput(capture !== undefined && !phase &&
+            (op.method === 'click' || (!op.method && op.cursor !== undefined)));
           return {type:'command_result', command_id, frame_id, interrupted:true};
         }
       }
@@ -281,7 +294,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     if (!keyboard && body.type !== 'computer.text') edit = undefined;
     if (edit?.finished && body.type !== 'computer.release') edit = undefined;
     if (!pictures.has(input_video_capture_ntp_ms) && edit?.stamp !== input_video_capture_ntp_ms) {
-      events.interrupt();
+      // A stale move can retire its entire batch before the click is reached.
+      interruptStaleInput(body.type === 'computer.move' || body.type === 'computer.click');
       return {interrupted:true};
     }
     if (keyboard?.held) {
@@ -425,7 +439,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined);
+  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, controlsLocked);
   async function receive(event, report, skip = false) {
     active();
     try { return await events.receive(event, report, skip); }

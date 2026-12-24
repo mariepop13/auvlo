@@ -139,7 +139,7 @@ export function desktopCommand(command, cursor, frame) {
   throw new InvalidCommand('Unsupported or invalid desktop command');
 }
 
-export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding) {
+export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding, controlsLocked) {
   let lastBatch, serial = 0, busy = false, check, revision = 0;
   let tail, waiting = 0;
   const deferredReports = [];
@@ -179,6 +179,14 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
       const terminal = command?.type === 'computer.stop' || command?.type === 'computer.hangup';
       if (completed.has(id)) throw Error('Command already ended');
       if (completed.size >= 65536 || (!pending.has(id) && pending.size >= 128)) throw Error('Command session limit reached');
+      // Snapshot policy before any await. A later unlock cannot replay this batch.
+      if (op === 'ready' && !terminal && controlsLocked?.() &&
+          !['computer.label', 'computer.ink', 'computer.annotations.clear', 'computer.sleep', 'computer.wait'].includes(command?.type)) {
+        pending.delete(id);
+        completed.add(id);
+        ready.push({id, locked:true});
+        continue;
+      }
       if (skip && !(op === 'ready' && terminal)) {
         if (op === 'begin' || op === 'delta') pending.set(id, null);
         else {
@@ -317,9 +325,9 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
     const wheel = new Set();
     // Only consecutive ready commands in this delivery can form a double tap.
     let tap;
-    function acknowledge(command_id, status, terminal = false) {
+    function acknowledge(command_id, status, terminal = false, reason = 'stale_context') {
       const result = {command_id, status};
-      if (status === 'skipped') result.code = 'stale_context';
+      if (status === 'skipped') result.code = reason;
       if (status === 'failed') result.code = 'invalid_command';
       if (!report) results.push(result);
       else if (occupied && !terminal) {
@@ -338,7 +346,11 @@ export function commandEvents(execute, stop, resetCursor, endVoiceTurn, holding)
       finally { await released; }
     }
     try {
-      for (const {id, command, stamp, terminal} of ready) {
+      for (const {id, command, stamp, terminal, locked} of ready) {
+        if (locked) {
+          acknowledge(id, 'skipped', false, 'device_controls_locked');
+          continue;
+        }
         if (command?.type === 'computer.hold') queuedHolds.delete(id);
         const previousTap = tap;
         tap = undefined;
