@@ -823,6 +823,10 @@ open class MainActivity : ComponentActivity() {
             }
             addToggle(R.string.discreet_cursor, R.drawable.ic_preview_settings_cursor, DiscreetCursorIdle.PREF_KEY, false)
             addToggle(R.string.enter_to_send, R.drawable.ic_text_send, ENTER_TO_SEND, true)
+            row(R.string.controls_title, R.drawable.ic_preview_settings_cursor, navigates = true) {
+                chooseDeviceControls()
+            }
+            note(DeviceControls.read(this@MainActivity, login.taskMemoryScope()).label)
             fun shortcutLabel() = when (shortcutState()?.shortcut) {
                 Shortcut.MEMORY_ONLY, Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_memory
                 Shortcut.REVIEW -> R.string.shortcut_review
@@ -891,6 +895,32 @@ open class MainActivity : ComponentActivity() {
 
     private fun shortcutState() =
         (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.read() as? MultiNoteStore.Read.Loaded)?.state
+
+    private fun chooseDeviceControls() {
+        val account = login.taskMemoryScope() ?: return
+        val current = DeviceControls.read(this, account)
+        fun save(mode: DeviceControls) {
+            if (page != Page.SETTINGS || !canUseMemoryNavigation() ||
+                visible.value !== this || account != login.taskMemoryScope()) return
+            mode.save(this, account)
+            show(Page.SETTINGS, rebuild = true)
+        }
+        val modes = DeviceControls.entries
+        dialog = AlertDialog.Builder(this).setTitle(R.string.controls_title)
+            .setSingleChoiceItems(modes.map { getString(it.label) }.toTypedArray(), modes.indexOf(current)) { picker, i ->
+                picker.dismiss()
+                val mode = modes[i]
+                if (mode == current) return@setSingleChoiceItems
+                if (mode != DeviceControls.ALWAYS) save(mode)
+                else dialog = AlertDialog.Builder(this).setTitle(R.string.controls_always_title)
+                    .setMessage(R.string.controls_disclosure)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.controls_always) { _, _ -> save(mode) }
+                    .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
 
     private fun chooseShortcut() {
         val account = login.taskMemoryScope() ?: return
