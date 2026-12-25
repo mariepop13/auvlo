@@ -309,8 +309,16 @@ class SkydiveForeground : android.app.Service() {
             navigation.onStart { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
             peer = SkydivePeer(this, task, textMode, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
+            val minutes = getSharedPreferences("setup", MODE_PRIVATE).getInt(SessionDuration.KEY,
+                (transport.getLong("skydiveCallMs") / 60_000L).toInt())
+            main.postDelayed({
+                if (active === this) {
+                    val warning = getString(R.string.duration_warning)
+                    if (controls?.announce(warning) != true) Toast.makeText(this, warning, Toast.LENGTH_LONG).show()
+                }
+            }, SessionDuration.warningDelayMs(minutes))
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
-                transport.getLong("skydiveCallMs"))
+                SessionDuration.expiryDelayMs(minutes))
         } catch (_: Exception) { end("Could not start screen sharing. Check app control and try again.") }
         return START_NOT_STICKY
     }

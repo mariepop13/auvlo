@@ -33,6 +33,7 @@ import androidx.browser.customtabs.CustomTabsClient
 import io.github.mariepop13.auvlo.art.*
 import io.github.mariepop13.auvlo.skydive.DiscreetCursorIdle
 import io.github.mariepop13.auvlo.skydive.ENTER_TO_SEND
+import io.github.mariepop13.auvlo.skydive.SessionDuration
 import androidx.core.content.edit
 import io.github.mariepop13.auvlo.skydive.MemoryAvailability
 import io.github.mariepop13.auvlo.skydive.MemoryProbeResume
@@ -828,6 +829,21 @@ open class MainActivity : ComponentActivity() {
                 chooseDeviceControls()
             }
             note(DeviceControls.read(this@MainActivity, login.taskMemoryScope()).label)
+            val minutes = SessionDuration.normalize(setup.getInt(SessionDuration.KEY, 10))
+            val durations = SessionDuration.options.map { getString(R.string.duration_minutes, it) }
+            row(R.string.duration_title, R.drawable.ic_preview_settings_tile, navigates = true) {
+                dialog = AlertDialog.Builder(this@MainActivity).setTitle(R.string.duration_title)
+                    .setSingleChoiceItems(durations.toTypedArray(), SessionDuration.options.indexOf(minutes)) { picker, index ->
+                        picker.dismiss()
+                        if (canUse()) {
+                            setup.edit { putInt(SessionDuration.KEY, SessionDuration.options[index]) }
+                            show(Page.SETTINGS, rebuild = true)
+                        }
+                    }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                        listView.filterTouchesWhenObscured = true
+                    }
+            }
+            note(R.string.duration_help).text = getString(R.string.duration_help, minutes)
             fun shortcutLabel() = when (shortcutState()?.shortcut) {
                 Shortcut.MEMORY_ONLY, Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_memory
                 Shortcut.REVIEW -> R.string.shortcut_review

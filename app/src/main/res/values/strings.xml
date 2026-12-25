@@ -64,7 +64,7 @@
     <string name="signing_in">Signing in to ChatGPT…</string>
     <string name="return_to_finish">Return to Auvlo to finish signing in. You can close this tab.</string>
     <string name="login_cancelled">Sign-in didn’t complete. Return to Auvlo to try again.</string>
-    <string name="pill_timeout">Max session length hit</string>
+    <string name="pill_timeout">Auvlo time limit reached. Start a new session to continue.</string>
     <string name="connection_starting">Connection: starting</string>
     <string name="connection_ready">Connection: connected</string>
     <string name="mic_off">Microphone off</string>

@@ -1,0 +1,6 @@
+<resources>
+    <string name="duration_title">Session duration</string>
+    <string name="duration_minutes">%1$d min</string>
+    <string name="duration_help">%1$d min maximum. Auvlo warns you one minute before stopping. Skydive may end sooner.</string>
+    <string name="duration_warning">One minute left. Auvlo will stop sharing. Start a new session to continue.</string>
+</resources>
