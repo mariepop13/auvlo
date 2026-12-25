@@ -25,6 +25,7 @@ import org.json.JSONObject
 
 class SkydiveForeground : android.app.Service() {
     companion object {
+        internal const val EXTRA_RETURN_TO_CALLER = "auvlo.return_to_caller"
         internal const val EXTRA_TEXT_MODE = "auvlo.text_mode"
         private val current = MutableStateFlow<SkydiveForeground?>(null)
         val session = current.asStateFlow()
@@ -43,6 +44,7 @@ class SkydiveForeground : android.app.Service() {
     private lateinit var screen: Rect
     private var controls: SkydiveOverlays? = null
     private var textOverlay: TextOverlay? = null
+    private var navigation = SessionNavigation.HOME
     private var textMode = false
     private var initialText = ""
     private var composing = false
@@ -237,6 +239,7 @@ class SkydiveForeground : android.app.Service() {
         val access = SkydiveWindows.instance
         if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
         textMode = task.isEmpty() && intent.getBooleanExtra(EXTRA_TEXT_MODE, false)
+        navigation = SessionNavigation.resolve(task, intent.getBooleanExtra(EXTRA_RETURN_TO_CALLER, false))
         initialText = task
         sessionReady = false
         memoryProbeAttempt = MemoryProbeAttempt()
@@ -303,7 +306,7 @@ class SkydiveForeground : android.app.Service() {
             }
             MainActivity.update(indicators)
             StartWidget.refresh(this)
-            check(ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME))
+            navigation.onStart { ax.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME) }
             peer = SkydivePeer(this, task, textMode, projection, captureSize()).also { it.start() }
             main.postDelayed(deadline, handshake.toLong())
             main.postDelayed({ end(getString(R.string.pill_timeout), timedOut = true) },
@@ -604,7 +607,8 @@ class SkydiveForeground : android.app.Service() {
         if (reason == null && count > 0) StartWidget.sessionCompleted(this)
         if (accessDenied) {
             MainActivity.skydiveDenied()
-            runCatching {
+            // Only switch back if this session sent the user home and they are still there.
+            if (navigation == SessionNavigation.HOME) runCatching {
                 val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
                 val launcher = packageManager.resolveActivity(home, 0)?.activityInfo?.packageName
                 if (launcher != null && ax.target()?.app == launcher) {

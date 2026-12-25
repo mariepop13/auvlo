@@ -48,6 +48,6 @@ class StartTile : TileService() {
     }
 
     private fun launch() {
-        TileServiceCompat.startActivityAndCollapse(this, StartWidget.startAction(this))
+        TileServiceCompat.startActivityAndCollapse(this, TileStartActivity.startAction(this))
     }
 }

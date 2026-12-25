@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <queries>
+        <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.support.customtabs.action.CustomTabsService"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.HOME"/></intent>
         <intent><action android:name="android.intent.action.ALL_APPS"/></intent>
@@ -22,6 +23,9 @@
         </activity>
         <activity-alias android:name="${applicationId}.WidgetStart"
             android:targetActivity=".MainActivity" android:exported="false"/>
+        <activity android:name=".TileStartActivity" android:exported="false"
+            android:taskAffinity="${applicationId}.tile" android:launchMode="singleTask"
+            android:excludeFromRecents="true"/>
         <receiver android:name=".StartWidget" android:exported="false" android:label="@string/widget_name">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>

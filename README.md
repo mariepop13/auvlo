@@ -24,7 +24,7 @@ Auvlo installs alongside Joyride and Memory Preview. Sign in again and review pe
 
 **What you share.** During a session, the service receives your screen and microphone audio. Android Accessibility lets Auvlo read the focused window, tap, swipe and enter text. Muting the microphone leaves screen sharing and controls active. Avoid opening sensitive information during a session.
 
-**Shortcuts.** Use Settings or the overflow menu to add a Quick Settings tile or home screen widget, enable session notifications, or choose a discreet cursor. By default, both shortcuts start without memory and allow phone controls. To change both, go to **Settings → Quick access → Shortcut sessions**. With Automatic memory enabled, choose memory alone or memory with phone controls. Confirm once to share eligible recaps on future shortcut starts without seeing Start. Changing memory permissions returns these shortcuts to Start for review. The widget hides while a session is active. The tile and notification can stop an active session.
+**Shortcuts.** Under Settings → Quick access, choose Voice, Text or Ask every time for the Quick Settings tile. The widget starts voice. Shortcut memory is separate from Device controls, which defaults to Ask every time. Android permissions still apply. The Quick Settings tile dismisses its temporary screen after the sharing prompt without pressing Home. Full-screen sharing can expose the previous app immediately. If Android offers single-app sharing, the system controls which app appears and what is captured. Cancelling does not start a session.
 
 ## Memory and tasks
 

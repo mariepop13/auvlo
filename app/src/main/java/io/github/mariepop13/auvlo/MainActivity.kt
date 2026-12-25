@@ -80,6 +80,7 @@ open class MainActivity : ComponentActivity() {
     private var accessStep = AccessStep.INTRO
     private var accessDenied = false
     private var widgetStart = false
+    private val isTileActivity get() = this is TileStartActivity
     private var offerWidget = false
     private var memoryUi: MemoryLibraryUi? = null
     private data class ReviewedMemoryStart(val memory: MemoryStart?, val deviceControls: Boolean,
@@ -843,6 +844,10 @@ open class MainActivity : ComponentActivity() {
                 quickAccessExpanded = expanded
                 if (!expanded) shortcutSummary = null
             }) { panel ->
+                row(R.string.shortcut_mode, R.drawable.ic_preview_settings_tile, navigates = true, parent = panel) {
+                    chooseShortcutMode()
+                }
+                note(shortcutMode(true).label, panel)
                 row(R.string.shortcut_title, R.drawable.ic_preview_settings_tile, navigates = true, parent = panel) {
                     chooseShortcut()
                 }
@@ -968,17 +973,49 @@ open class MainActivity : ComponentActivity() {
             }
     }
 
-    private fun startShortcut() {
-        val text = false
-        fun launch(memory: MemoryStart) = beginSession(memory, textMode = text, returnToCaller = false)
+    private fun shortcutMode(tile: Boolean) =
+        ShortcutMode.resolve(tile, setup.getString(ShortcutMode.KEY, null))
+
+    private fun chooseShortcutMode() {
+        val modes = ShortcutMode.entries
+        dialog = AlertDialog.Builder(this).setTitle(R.string.shortcut_picker)
+            .setSingleChoiceItems(modes.map { getString(it.label) }.toTypedArray(),
+                modes.indexOf(shortcutMode(true))) { picker, index ->
+                picker.dismiss()
+                if (page == Page.SETTINGS && canUseMemoryNavigation()) {
+                    setup.edit { putString(ShortcutMode.KEY, modes[index].name) }
+                    quickAccessExpanded = true
+                    show(Page.SETTINGS, rebuild = true)
+                }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
+    private fun askShortcutMode() {
+        val modes = listOf(ShortcutMode.VOICE, ShortcutMode.TEXT)
+        dialog = AlertDialog.Builder(this).setTitle(R.string.shortcut_prompt)
+            .setItems(modes.map { getString(it.label) }.toTypedArray()) { picker, index ->
+                picker.dismiss()
+                if (visible.value === this && canUseMemoryLibrary()) startShortcut(modes[index])
+            }.setNegativeButton(android.R.string.cancel) { _, _ -> finishTile() }
+            .setOnCancelListener { finishTile() }.show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
+    private fun startShortcut(mode: ShortcutMode) {
+        if (mode == ShortcutMode.ASK) return
+        val text = mode == ShortcutMode.TEXT
+        fun launch(memory: MemoryStart) = beginSession(memory, textMode = text, returnToCaller = isTileActivity)
         fun review() {
-            openMemoryFlow(start = true, allowVoiceFallback = !text, returnToCaller = false)
+            openMemoryFlow(start = true, allowVoiceFallback = !text, returnToCaller = isTileActivity)
         }
         if (!MemoryAvailability.supported(this)) {
-            if (!text) startVoice(returnToCaller = false)
+            if (!text) startVoice(returnToCaller = isTileActivity)
             else {
                 Toast.makeText(this, R.string.memory_start_interrupted, Toast.LENGTH_LONG).show()
-                return
+                finishTile()
             }
             return
         }
@@ -1029,8 +1066,8 @@ open class MainActivity : ComponentActivity() {
                 .setPositiveButton(R.string.controls_once) { _, _ ->
                     if (visible.value === this) proceed(true)
                 }
-                .setNeutralButton(android.R.string.cancel) { _, _ -> Unit }
-                .setOnCancelListener { Unit }
+                .setNeutralButton(android.R.string.cancel) { _, _ -> if (returnToCaller) finishTile() }
+                .setOnCancelListener { if (returnToCaller) finishTile() }
                 .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
         }
     }
@@ -1069,9 +1106,9 @@ open class MainActivity : ComponentActivity() {
         else {
             pendingStart = false
             val denial = "Allow microphone access to start a voice session."
-            if (false) {
+            if (isTileActivity) {
                 Toast.makeText(this, denial, Toast.LENGTH_LONG).show()
-                return
+                finishTile()
             } else {
                 message = denial
                 refresh()
@@ -1083,7 +1120,18 @@ open class MainActivity : ComponentActivity() {
         super.onActivityResult(code, result, data)
         if (code != SCREEN) return
         if (pendingStart) completeProjection(result, data)
-        refresh()
+        if (isTileActivity) {
+            if (result == RESULT_OK && message.isNotEmpty()) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                message = ""
+            }
+            finishTile()
+        } else refresh()
+    }
+
+    private fun finishTile() {
+        // Let Android resume the task behind the shortcut without launching a third-party activity.
+        if (isTileActivity) finishAndRemoveTask()
     }
 
     private fun completeProjection(result: Int, data: Intent?) {
@@ -1099,6 +1147,7 @@ open class MainActivity : ComponentActivity() {
                     .putExtra("projection", data).putExtra("task", "")
                     .putExtra(SkydiveForeground.EXTRA_TEXT_MODE, textMode)
                 if (reviewed != null) {
+                    if (reviewed.returnToCaller) launch.putExtra(SkydiveForeground.EXTRA_RETURN_TO_CALLER, true)
                     launch.putExtra(DeviceControls.EXTRA_SCOPE, reviewed.account)
                         .putExtra(DeviceControls.EXTRA_POLICY, reviewed.policy.name)
                         .putExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, reviewed.deviceControls)
@@ -1157,7 +1206,7 @@ open class MainActivity : ComponentActivity() {
 
     // Only the private shortcut components may request Start.
     private fun isShortcutStart(source: Intent): Boolean {
-        val shortcut = "$packageName.WidgetStart"
+        val shortcut = if (isTileActivity) TileStartActivity::class.java.name else "$packageName.WidgetStart"
         return source.component?.className == shortcut &&
             source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
     }
@@ -1177,7 +1226,8 @@ open class MainActivity : ComponentActivity() {
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
                 memoryUi?.dismiss()
-                startShortcut()
+                val mode = shortcutMode(isTileActivity)
+                if (mode == ShortcutMode.ASK) askShortcutMode() else startShortcut(mode)
             }
         }
     }

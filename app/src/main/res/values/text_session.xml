@@ -1,4 +1,10 @@
 <resources>
+    <string name="shortcut_mode">Shortcut mode</string>
+    <string name="shortcut_voice">Voice</string>
+    <string name="shortcut_text">Text</string>
+    <string name="shortcut_ask">Ask every time</string>
+    <string name="shortcut_picker">Quick Settings tile</string>
+    <string name="shortcut_prompt">Start Auvie</string>
     <string name="enter_to_send">Enter to send</string>
     <string name="text_start">Start with text</string>
     <string name="text_help">Start now and tap Auvie when ready to type. Your screen is shared until you stop. Messages go to Skydive. Dictation is optional and runs on this device.</string>

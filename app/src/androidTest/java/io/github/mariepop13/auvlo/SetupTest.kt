@@ -467,6 +467,9 @@ class SetupTest {
         assertTrue(service.exported)
         assertEquals(android.Manifest.permission.BIND_QUICK_SETTINGS_TILE, service.permission)
         val start = StartWidget.startIntent(context)
+        val tile = checkNotNull(TileStartActivity.startAction(context).pendingIntent)
+        assertTrue(tile.isImmutable)
+        assertTrue(tile != start)
         assertTrue(start.isActivity)
         assertTrue(start.isImmutable)
     }
