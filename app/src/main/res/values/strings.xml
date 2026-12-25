@@ -57,7 +57,7 @@
     <string name="retry_help">Tap <b>^1</b>, then turn on\n<b>Use ^1</b>.</string>
     <string name="still_blocked">Still blocked?</string>
     <string name="open_accessibility">Open Accessibility</string>
-    <string name="start_voice">Start Auvlo with voice</string>
+    <string name="start_voice">Start Auvlo</string>
     <string name="stop_session">Stop Auvlo</string>
     <string name="session_active">Auvlo is active</string>
     <string name="sign_in_channel">Sign-in</string>

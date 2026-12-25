@@ -72,7 +72,7 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
   const rpc = (method, params) => call('cua.call', {method, params:{...params, app}}, sessionId, threadId);
   let stopped, reading = false, acting = false, cursor, frame, stream_id, showCursor, foreground, wheel;
   let drag, edit, sleeping, modifierTimer, modifiers = [];
-  let liveVoice = false, ink = false, embedded = false;
+  let interactiveText = false, betweenTurns = false, multipleTurns = false, ink = false, embedded = false;
   let lastStaleRefresh = -Infinity;
   let sequence = -1, refresh, inputEpoch = 0, lastStamp = -1, resample = false;
   const pictures = new Map();
@@ -109,7 +109,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     showCursor = state.cursor === true;
     foreground = state.foreground === true;
     embedded = foreground && state.embedded === true;
-    liveVoice = foreground && state.live_voice === true;
+    interactiveText = embedded && state.live_voice !== true && state.interactive_text === true;
+    multipleTurns = (foreground && state.live_voice === true) || interactiveText;
     ink = foreground && state.ink === true;
     wheel = !foreground && state.wheel === true;
     signal?.throwIfAborted();
@@ -434,12 +435,15 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
       if (!stopped) void rpc('drag', {stream_id, gesture_id, input_window, phase:'cancel'})
         .catch(error => { if (!stopped) { onFailure?.(error); void stop().catch(() => {}); } });
     }
-  }, liveVoice ? () => {
-    // The next spoken instruction needs its own post-stop observation.
+  }, multipleTurns ? () => {
+    // In an interactive text session, stop also revokes input until a new user
+    // submission has a matching delivery receipt. Hangup remains terminal.
+    if (interactiveText) betweenTurns = true;
+    // The next instruction needs its own post-stop observation.
     pictures.clear();
     inputEpoch++;
     resample = true;
-  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, controlsLocked);
+  } : undefined, () => drag ? 'held' : modifiers.length ? 'editing' : undefined, () => betweenTurns || controlsLocked?.());
   async function receive(event, report, skip = false) {
     active();
     try { return await events.receive(event, report, skip); }
@@ -458,5 +462,8 @@ export async function openSkydive(app, call, signal, task, onFailure, retainDisp
     await rpc('skydive_label', {stream_id, input_window:picture.input_window, text});
   }
   function audio() { active(); return rpc('skydive_audio', {stream_id}); }
-  return {next, audio, announce, requestKeyFrame, execute:input => execute(input), receive, redirect, stop};
+  function typedInputAccepted() {
+    if (interactiveText && !stopped) betweenTurns = false;
+  }
+  return {next, audio, announce, requestKeyFrame, typedInputAccepted, execute:input => execute(input), receive, redirect, stop};
 }

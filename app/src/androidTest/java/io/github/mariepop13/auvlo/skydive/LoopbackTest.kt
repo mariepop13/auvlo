@@ -66,7 +66,7 @@ class LoopbackTest {
             }
             ack(true)
         }
-        val encoder = SkydiveVideo(egl.eglBaseContext, epoch::get, { window, time, w, h ->
+        val encoder = SkydiveVideo(egl.eglBaseContext, epoch::get, { epoch.get() }, { window, time, w, h ->
             calls.post("frame", JSONObject().put("frame_id", time).put("input_video_capture_ntp_ms", time)
                 .put("width", w).put("height", h).put("input_window", window))
             pictures.trySend(window to time)

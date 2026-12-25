@@ -362,7 +362,7 @@ class SetupTest {
                 assertEquals(1, a.controls().filterIsInstance<Button>().count())
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
-                assertEquals("Start Auvlo with voice", start.contentDescription)
+                assertEquals("Start Auvlo", start.contentDescription)
                 assertTrue(start.isLongClickable)
                 start.performClick()
                 assertTrue(a.button("Enable app access").isEnabled)

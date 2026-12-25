@@ -1,0 +1,23 @@
+<resources>
+    <string name="enter_to_send">Enter to send</string>
+    <string name="text_start">Start with text</string>
+    <string name="text_help">Start now and tap Auvie when ready to type. Your screen is shared until you stop. Messages go to Skydive. Dictation is optional and runs on this device.</string>
+    <string name="text_memory">Starting with text applies the memory access and phone controls reviewed above to this written session.</string>
+    <string name="text_no_memory">No library access for this session.</string>
+    <string name="text_allow_dictation">Allow microphone for dictation</string>
+    <string name="text_hint">Message Auvie</string>
+    <string name="text_mic">Dictate on device</string>
+    <string name="text_listening">Stop dictation</string>
+    <string name="text_unavailable">On-device dictation unavailable. Check your offline speech language or use the keyboard.</string>
+    <string name="text_permission">Allow microphone access from Start to dictate. Typing still works.</string>
+    <string name="text_retry">No dictation added. Try again or type your message.</string>
+    <string name="text_send">Send message</string>
+    <string name="text_pending">Waiting for delivery…</string>
+    <string name="text_failed">Delivery unconfirmed. Check the screen before trying again.</string>
+    <string name="text_history">Session history</string>
+    <string name="text_user">You</string>
+    <string name="text_ray">Message Auvie. Hold for history.</string>
+    <string name="text_dictating">Dictating locally</string>
+    <string name="text_failed_ui">Could not open text controls. Session stopped.</string>
+    <string name="text_too_long">Message too long. Shorten it before dictating.</string>
+</resources>

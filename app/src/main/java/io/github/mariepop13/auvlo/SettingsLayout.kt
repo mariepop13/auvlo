@@ -27,11 +27,14 @@ internal fun Context.settingsBody() = LinearLayout(this).apply {
     setPadding(gutter, dp(4), gutter, dp(16))
 }
 
-internal fun Context.cursorSwitch(iconTint: Int) = Switch(this).apply {
-    setText(R.string.discreet_cursor)
+internal fun Context.cursorSwitch(iconTint: Int) =
+    sessionSwitch(iconTint, R.string.discreet_cursor, R.drawable.ic_preview_settings_cursor)
+
+internal fun Context.sessionSwitch(iconTint: Int, title: Int, drawable: Int) = Switch(this).apply {
+    setText(title)
     textSize = 16f
     compoundDrawablePadding = dp(12)
-    val icon = getDrawable(R.drawable.ic_preview_settings_cursor)?.mutate()?.apply {
+    val icon = getDrawable(drawable)?.mutate()?.apply {
         setTint(iconTint)
         setBounds(0, 0, dp(20), dp(20))
     }

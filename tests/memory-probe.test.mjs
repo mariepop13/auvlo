@@ -10,12 +10,13 @@ const source = ['commands','android','session','peer'].map(name =>
     read(name + '.mjs').split('\n').filter(line => !line.startsWith('import '))
       .map(line => line.replace(/^export /, '')).join('\n')).join('\n');
 
-function peer({enabled = false, callback = false, task = '', card = false, selection = false, automatic = false, expanded = false, manageTasks = false, readOnlyTasks = [], taskRefs = [], resolveSelection, dispatchNative, now} = {}) {
+function peer({enabled = false, callback = false, textMode = false, task = '', card = false, selection = false, automatic = false, expanded = false, manageTasks = false, readOnlyTasks = [], taskRefs = [], resolveSelection, dispatchNative, now} = {}) {
     const sent = [], results = [], endings = [];
     const nonces = [];
     let ready = 0;
     const context = vm.createContext({
         randomUUID, utf8Size: text => Buffer.byteLength(text),
+        typedReceipt(value) { results.push(value); },
         alarm() {}, cancelAlarm() {}, activate() { ready++; },
         endCall(...args) { endings.push(args[0]); },
         dispatch(id, method, params) {
@@ -31,7 +32,7 @@ function peer({enabled = false, callback = false, task = '', card = false, selec
     const native = (type, value, id) => vm.runInContext(
         'receiveNative(' + JSON.stringify({type, value, id}) + ').catch(finish)', context);
     const event = value => native('event', JSON.stringify(value));
-    const start = (deviceControlsLocked = false) => native('start', {deviceControlsLocked, id:'fixture', task, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
+    const start = (deviceControlsLocked = false) => native('start', {deviceControlsLocked, id:'fixture', task, textMode, ink:false, memoryProbe:enabled,taskCard:card,selectedMemory:selection,automaticMemory:automatic,expandedAutomaticMemory:expanded,manageTasks,readOnlyTasks,taskRefs});
     const created = () => event({type:'session.created', session:{id:'fixture'}});
     const receipt = message => event({type:'input.accepted', delivery:'inference_transport',
         client_event_id:message.event_id, submission_id:message.submission_id});
@@ -253,10 +254,10 @@ test('task-management instructions require automatic mode and fit with an expand
     selection.tasks=Array.from({length:4},(_,i)=>({goal:'Goal '+i,progress:String.fromCharCode(92).repeat(183),next:String.fromCharCode(92).repeat(130)}));
     const source=JSON.stringify(selection);
     assert.ok(Buffer.byteLength(source)>6050 && Buffer.byteLength(source)<=6144);
-    for (const [automatic,manageTasks,payload,expected] of [
-        [false,true,v2Value,false], [true,false,v2Value,false], [true,true,source,true],
+    for (const [automatic,manageTasks,payload,expected,textMode=false] of [
+        [false,true,v2Value,false], [true,false,v2Value,false], [true,true,source,true], [true,true,source,true,true],
     ]) {
-        const p=peer({selection:true,automatic,expanded:true,manageTasks,taskRefs:["aaaaaaaaaaaa","bbbbbbbbbbbb","cccccccccccc","dddddddddddd"],resolveSelection:()=>payload});
+        const p=peer({textMode,selection:true,automatic,expanded:true,manageTasks,taskRefs:["aaaaaaaaaaaa","bbbbbbbbbbbb","cccccccccccc","dddddddddddd"],resolveSelection:()=>payload});
         await p.start(); await p.created();
         const delivery=p.native('selected-memory',v2Nonce);
         assert.equal(p.sent.length,1);
@@ -274,9 +275,9 @@ const stamp = frame => 4000000000000 + frame;
 const move = {type:'computer.move', x:{absolute:120}, y:{absolute:200}};
 const click = {type:'computer.click', button:'left'};
 
-function embeddedRecovery() {
+function embeddedRecovery(textMode = false) {
     const calls = [];
-    const p = peer({dispatchNative: call => calls.push(call), now: () => 5000});
+    const p = peer({textMode, dispatchNative: call => calls.push(call), now: () => 5000});
     const frame = (n, window = 7) => p.native('frame', {
         frame_id:n, input_video_capture_ntp_ms:stamp(n), input_window:window, width:540, height:1212,
     });
@@ -444,3 +445,88 @@ test('embedded stale held motion cancels the gesture without requesting a frame'
     assert.deepEqual(calls, []);
     p.stop();
 });
+
+test('typed follow-ups require a matching receipt and never activate memory', async () => {
+    const p = peer({task:'Open calendar', selection:true, automatic:true, enabled:true, callback:true});
+    await p.start(); await p.created();
+    await p.receipt(p.sent[0]);
+    assert.equal(p.ready(), 1);
+    const follow = p.native('typed-followup', 'Budget < 100 $ 🎙');
+    assert.equal(p.sent[1].text, 'Budget < 100 $ 🎙');
+    assert.equal(p.sent[1].type, 'input.text.append');
+    assert.deepEqual(p.results, []);
+    await p.receipt(p.sent[1]); await follow;
+    assert.deepEqual(p.results, [true]);
+    await p.native('typed-followup','  ');
+    await p.native('typed-followup','x'.repeat(8193));
+    assert.deepEqual(p.results,[true,false,false]);
+    assert.equal(p.sent.length,2);
+    p.stop();
+});
+
+test('voice sessions reject typed follow-ups and mismatches never resend text', async () => {
+    const v = peer(); await v.start(); await v.created();
+    await v.native('typed-followup','ignored'); assert.deepEqual(v.sent,[]); v.stop();
+    const p = peer({task:'Open calendar'}); await p.start(); await p.created(); await p.receipt(p.sent[0]);
+    const pending = p.native('typed-followup','Next week');
+    await p.receipt({...p.sent[1],event_id:'invalid'}); await pending;
+    assert.deepEqual(p.results,[false]); assert.deepEqual(p.endings,[true]);
+    assert.equal(p.sent.length,2);
+});
+
+test('interactive text ends each turn on stop and closes on hangup without audio', async () => {
+    const p = peer({task:'First request'});
+    await p.start(); await p.created(); await p.receipt(p.sent[0]);
+    const command = (batch_seq, type) => p.event({type:'computer.commands',batch_seq,
+        updates:[{op:'ready', command_id:'command' + batch_seq, command:{type}}]});
+    await command(1,'computer.stop');
+    assert.deepEqual(p.endings,[]);
+    await p.event({type:'computer.commands',batch_seq:2,updates:[{op:'ready',
+        command_id:'late',command:{type:'computer.click',button:'left'}}]});
+    assert.equal(p.sent.at(-1).results[0].status,'skipped');
+    const pending = p.native('typed-followup','Second request');
+    const second = p.sent.at(-1);
+    assert.equal(second.text,'Second request');
+    await p.receipt(second); await pending;
+    await command(3,'computer.hangup');
+    assert.deepEqual(p.endings,[false]);
+    assert.equal(p.sent.at(-1).type,'session.close');
+    await p.native('typed-followup','Do not send');
+    assert.equal(p.sent.at(-1).type,'session.close');
+});
+
+test('text can wait silently without memory and accept two turns without voice', async () => {
+    const p = peer({textMode:true, enabled:true, callback:true, resolveSelection:()=>v2Value});
+    await p.start(); await p.created();
+    assert.equal(p.ready(),1);
+    await p.native('selected-memory',v2Nonce);
+    await p.native('memory-probe','Fictional checkpoint: the sample code is maple 381.');
+    assert.deepEqual(p.sent,[]);
+    for (const text of ['Open calendar','What app is this?']) {
+        const turn = p.native('typed-followup',text);
+        assert.equal(p.sent.at(-1).text, text);
+        await p.receipt(p.sent.at(-1)); await turn;
+    }
+    assert.deepEqual(p.results,[true,true]);
+    assert.equal(p.sent.length,2);
+    p.stop();
+});
+
+for (const automatic of [false,true]) {
+    test('reviewed text context is delivered once before typing, automatic=' + automatic, async () => {
+        const p = peer({textMode:true, selection:true, automatic, resolveSelection:()=>v2Value});
+        await p.start(true); await p.created();
+        assert.equal(p.sent.length,0);
+        const delivery = p.native('selected-memory',v2Nonce);
+        assert.ok(p.sent[0].text.endsWith(v2Value));
+        assert.equal(p.sent[0].text.includes('AUVLO_MEMORY_V2'),automatic);
+        await p.receipt(p.sent[0]); await delivery;
+        await p.native('selected-memory',v2Nonce);
+        const turn = p.native('typed-followup','List the tasks');
+        assert.equal(p.sent.length,2);
+        assert.equal(p.sent[1].text, 'List the tasks');
+        await p.receipt(p.sent[1]); await turn;
+        assert.deepEqual(p.results,[[v2Nonce,true],true]);
+        p.stop();
+    });
+}
