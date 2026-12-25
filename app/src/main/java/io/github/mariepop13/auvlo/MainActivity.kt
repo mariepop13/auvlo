@@ -33,6 +33,7 @@ import androidx.browser.customtabs.CustomTabsClient
 import io.github.mariepop13.auvlo.art.*
 import io.github.mariepop13.auvlo.skydive.DiscreetCursorIdle
 import io.github.mariepop13.auvlo.skydive.ENTER_TO_SEND
+import io.github.mariepop13.auvlo.skydive.ScreenshotPrivacy
 import io.github.mariepop13.auvlo.skydive.SessionDuration
 import androidx.core.content.edit
 import io.github.mariepop13.auvlo.skydive.MemoryAvailability
@@ -844,6 +845,11 @@ open class MainActivity : ComponentActivity() {
                     }
             }
             note(R.string.duration_help).text = getString(R.string.duration_help, minutes)
+            row(R.string.screenshot_privacy_title, R.drawable.ic_memory_settings, navigates = true) {
+                chooseScreenshotPrivacy()
+            }
+            note(ScreenshotPrivacy.read(setup).label())
+            note(R.string.screenshot_privacy_scope)
             fun shortcutLabel() = when (shortcutState()?.shortcut) {
                 Shortcut.MEMORY_ONLY, Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_memory
                 Shortcut.REVIEW -> R.string.shortcut_review
@@ -916,6 +922,42 @@ open class MainActivity : ComponentActivity() {
 
     private fun shortcutState() =
         (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.read() as? MultiNoteStore.Read.Loaded)?.state
+
+    private fun ScreenshotPrivacy.label(): Int = when (this) {
+        ScreenshotPrivacy.PRIVATE_PANELS -> R.string.screenshot_privacy_private_panels
+        ScreenshotPrivacy.ALWAYS -> R.string.screenshot_privacy_always
+        ScreenshotPrivacy.ALLOW -> R.string.screenshot_privacy_allow
+    }
+
+    private fun chooseScreenshotPrivacy() {
+        val current = ScreenshotPrivacy.read(setup)
+        fun canChange() = page == Page.SETTINGS && canUseMemoryNavigation() && visible.value === this
+
+        val modes = ScreenshotPrivacy.entries
+        val labels = modes.map { getString(it.label()) }.toTypedArray()
+        dialog = AlertDialog.Builder(this).setTitle(R.string.screenshot_privacy_title)
+            .setSingleChoiceItems(labels, modes.indexOf(current)) { picker, index ->
+                picker.dismiss()
+                val mode = modes[index]
+                if (mode == current || !canChange()) return@setSingleChoiceItems
+                if (ScreenshotPrivacy.select(setup, mode)) {
+                    show(Page.SETTINGS, rebuild = true)
+                } else {
+                    dialog = AlertDialog.Builder(this).setTitle(R.string.screenshot_privacy_allow)
+                        .setMessage(R.string.screenshot_privacy_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.screenshot_privacy_allow) { _, _ ->
+                            if (canChange() && ScreenshotPrivacy.select(setup, mode, confirmed = true)) {
+                                show(Page.SETTINGS, rebuild = true)
+                            }
+                        }.show().apply {
+                            getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+                        }
+                }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
 
     private fun chooseDeviceControls() {
         val account = login.taskMemoryScope() ?: return

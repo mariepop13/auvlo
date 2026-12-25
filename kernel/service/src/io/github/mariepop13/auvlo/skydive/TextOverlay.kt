@@ -1,6 +1,8 @@
 package io.github.mariepop13.auvlo.skydive
 
 import android.annotation.SuppressLint
+import android.content.Context
+import android.content.SharedPreferences
 import android.animation.ValueAnimator
 import android.view.accessibility.AccessibilityWindowInfo
 import android.graphics.Color
@@ -140,10 +142,33 @@ internal class TextOverlay(
         cornerRadius = radius.toFloat()
         setStroke(ax.px(1), 0xff458792.toInt())
     }
+    private val setup = ax.getSharedPreferences("setup", Context.MODE_PRIVATE)
+    private var privacy = ScreenshotPrivacy.read(setup)
+    private val privacyListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (!closed && (key == null || key == ScreenshotPrivacy.KEY)) {
+            privacy = ScreenshotPrivacy.read(setup)
+            try {
+                panel?.let { updatePrivacy(it, TextWindow.PRIVATE_PANEL) }
+                updatePrivacy(ray, TextWindow.RAY)
+            } catch (_: RuntimeException) {
+                // End safely if the window manager cannot apply a privacy change.
+                stop()
+            }
+        }
+    }
+
+    private fun updatePrivacy(view: View, window: TextWindow) {
+        val lp = view.layoutParams as WindowManager.LayoutParams
+        val flags = privacy.flagsFor(window, lp.flags)
+        if (flags == lp.flags) return
+        lp.flags = flags
+        wm.updateViewLayout(view, lp)
+    }
+
     // Gesture coordinates are physical display pixels, including in RTL.
     @SuppressLint("RtlHardcoded")
     private fun params(w: Int, h: Int, window: TextWindow) = WindowManager.LayoutParams(w, h,
-        TYPE_ACCESSIBILITY_OVERLAY, window.flags or FLAG_NOT_TOUCH_MODAL or FLAG_LAYOUT_IN_SCREEN,
+        TYPE_ACCESSIBILITY_OVERLAY, privacy.flagsFor(window) or FLAG_NOT_TOUCH_MODAL or FLAG_LAYOUT_IN_SCREEN,
         PixelFormat.TRANSLUCENT).apply {
         gravity = Gravity.TOP or Gravity.LEFT
         setFitInsetsTypes(0)
@@ -248,6 +273,9 @@ internal class TextOverlay(
             }
             true
         }
+        setup.registerOnSharedPreferenceChangeListener(privacyListener)
+        privacy = ScreenshotPrivacy.read(setup)
+        rayParams.flags = privacy.flagsFor(TextWindow.RAY, rayParams.flags)
         wm.addView(ray, rayParams)
         layout()
     }
@@ -403,6 +431,7 @@ internal class TextOverlay(
 
     override fun close() {
         closed = true
+        setup.unregisterOnSharedPreferenceChangeListener(privacyListener)
         motion?.cancel()
         ray.removeCallbacks(noFrame)
         ray.removeCallbacks(hold)
