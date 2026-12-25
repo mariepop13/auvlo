@@ -305,6 +305,15 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                         projectionStopped = true
                         finish("Screen sharing stopped")
                     }
+
+                    override fun onCapturedContentResize(width: Int, height: Int) {
+                        // Block capture and commands before this callback reaches the main thread.
+                        val revision = projectionResize.incrementAndGet()
+                        main.post {
+                            if (!closed) owner.projectionResized()
+                            observedProjectionResize = revision
+                        }
+                    }
                 })
                 val helper = SurfaceTextureHelper.create("Skydive-screen", egl!!.eglBaseContext)
                 texture = helper

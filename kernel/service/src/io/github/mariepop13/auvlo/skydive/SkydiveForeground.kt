@@ -32,6 +32,9 @@ class SkydiveForeground : android.app.Service() {
         val active get() = current.value
         private const val SESSION_NOTIFICATION = 1
         internal const val SESSION_NOTIFICATION_CHANNEL = "session"
+        private const val DISPLAY_SETTLE_TIMEOUT_MS = 5000L
+        private const val DISPLAY_CONFIGURATION = ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_DENSITY
     }
     private val main = Handler(Looper.getMainLooper())
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
@@ -96,7 +99,7 @@ class SkydiveForeground : android.app.Service() {
             dictating = it
             if (active === this) publishIndicators()
         }, submit = { text ->
-            active === this && sessionReady && screenAvailable() &&
+            active === this && sessionReady && !displayTransition.pending && screenAvailable() &&
                 !selectedMemoryPending && !memoryProbePending &&
                 peer?.sendTyped(text) == true
         }, recover = ::recoverDraft, stop = { end() })
@@ -248,6 +251,19 @@ class SkydiveForeground : android.app.Service() {
     private var target: SkydiveWindows.Target? = null
     private val power by lazy { getSystemService(PowerManager::class.java)!! }
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java)!! }
+    private val displays by lazy { getSystemService(DisplayManager::class.java)!! }
+    private var displayRotation: Int? = null
+    private var displayConfiguration: Configuration? = null
+    private val displayTransition = DisplayTransition()
+    private var displayTransitionStartedAt = 0L
+    private val settleDisplay = Runnable { finishDisplayTransition() }
+    private val displayListener = object : DisplayManager.DisplayListener {
+        override fun onDisplayAdded(displayId: Int) = Unit
+        override fun onDisplayRemoved(displayId: Int) = Unit
+        override fun onDisplayChanged(displayId: Int) {
+            if (displayId == Display.DEFAULT_DISPLAY) observe()
+        }
+    }
     private var serial = 0L
     private var w = 0
     private var h = 0
@@ -331,6 +347,9 @@ class SkydiveForeground : android.app.Service() {
         try {
             screen = displayBounds()
             check(!screen.isEmpty)
+            displayConfiguration = Configuration(resources.configuration)
+            displayRotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+            displays.registerDisplayListener(displayListener, main)
             val discreet = getSharedPreferences("setup", MODE_PRIVATE)
                 .getBoolean(DiscreetCursorIdle.PREF_KEY, false)
             controls = SkydiveOverlays(ax, timing.getJSONObject("overlay").getLong("announcementMs"), discreet)
@@ -452,7 +471,11 @@ class SkydiveForeground : android.app.Service() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        if (::screen.isInitialized) observe()
+        if (active !== this || !::screen.isInitialized) return
+        val changed = displayConfiguration?.diff(newConfig) ?: 0
+        displayConfiguration = Configuration(newConfig)
+        if (changed and DISPLAY_CONFIGURATION != 0) beginDisplayTransition()
+        else observe()
     }
 
     internal fun keyboardChanged() { textOverlay?.keyboardChanged() }
@@ -462,16 +485,70 @@ class SkydiveForeground : android.app.Service() {
     private fun displayBounds(): Rect =
         ax.getSystemService(WindowManager::class.java)!!.maximumWindowMetrics.bounds
 
+    private fun refreshDisplayGeometry(bounds: Rect): Boolean {
+        if (bounds.isEmpty) return false
+        val rotation = displays.getDisplay(Display.DEFAULT_DISPLAY)?.rotation
+        if (bounds == screen && rotation == displayRotation) return false
+        // The gesture mapper shares this Rect.
+        screen.set(bounds)
+        displayRotation = rotation
+        return true
+    }
+
+    internal fun projectionResized() {
+        if (active === this) beginDisplayTransition()
+    }
+
+    private fun beginDisplayTransition() {
+        if (!screenAvailable()) return end("Screen locked")
+        val now = SystemClock.elapsedRealtime()
+        if (!displayTransition.pending) displayTransitionStartedAt = now
+        displayTransition.begin(now)
+        val bounds = displayBounds()
+        refreshDisplayGeometry(bounds)
+        interruptInput()
+        controls?.targetChanged(false)
+        if (!bounds.isEmpty) peer?.resize(captureSize())
+        main.removeCallbacks(settleDisplay)
+        main.postDelayed(settleDisplay, DisplayTransition.STABLE_MS)
+    }
+
+    private fun finishDisplayTransition() {
+        if (active !== this || !displayTransition.pending) return
+        if (!screenAvailable()) return end("Screen locked")
+        val currentPeer = peer
+        if (currentPeer?.projectionStopped == true) return end("Screen sharing stopped")
+        val now = SystemClock.elapsedRealtime()
+        if (sessionReady && now - displayTransitionStartedAt >= DISPLAY_SETTLE_TIMEOUT_MS)
+            return end("Screen did not stabilize")
+        val bounds = displayBounds()
+        if (refreshDisplayGeometry(bounds)) return beginDisplayTransition()
+        // Configuration can change while the initial projection or resize is being applied.
+        if (bounds.isEmpty || currentPeer?.projectionReady(captureSize()) != true) {
+            main.postDelayed(settleDisplay, DisplayTransition.STABLE_MS)
+            return
+        }
+        when (displayTransition.check(now, power.isInteractive,
+            keyguard.isKeyguardLocked, currentPeer.projectionActive)) {
+            DisplayTransition.State.STOP -> end("Screen locked or sharing stopped")
+            DisplayTransition.State.WAIT -> main.postDelayed(settleDisplay, DisplayTransition.STABLE_MS)
+            DisplayTransition.State.READY -> {
+                textOverlay?.layout()
+                keyboardChanged()
+                if (active !== this || displayTransition.pending) return
+                target = runCatching { ax.target() }.getOrNull()
+                controls?.targetChanged(target != null)
+                interruptInput()
+            }
+        }
+    }
+
     fun observe() {
         if (active !== this || !::screen.isInitialized) return
         if (!screenAvailable()) return end("Screen locked")
         val bounds = displayBounds()
-        if (!bounds.isEmpty && bounds != screen) {
-            screen.set(bounds)
-            interruptInput()
-            peer?.resize(captureSize())
-            textOverlay?.layout()
-        }
+        if (refreshDisplayGeometry(bounds) || (bounds.isEmpty && !displayTransition.pending)) return beginDisplayTransition()
+        if (displayTransition.pending) return
         val next = runCatching { ax.target() }.getOrNull()
         if (target == next) return
         controls?.targetChanged(next != null)
@@ -483,7 +560,7 @@ class SkydiveForeground : android.app.Service() {
         w = 0
         h = 0
         // The input callback and WebRTC encoder can run on different threads.
-        frameEpoch = if (composing || target == null) SkydiveFrameEpoch()
+        frameEpoch = if (composing || target == null || displayTransition.pending) SkydiveFrameEpoch()
             else SkydiveFrameEpoch(++serial, System.nanoTime())
         gesture?.cancel()
         peer?.interrupt()
@@ -564,7 +641,7 @@ class SkydiveForeground : android.app.Service() {
         if (composing || !taskMemorySession.mayDispatch(method)) return done(false)
         observe()
         val window = target ?: return done(false)
-        if (active !== this || peer?.projectionActive != true ||
+        if (active !== this || displayTransition.pending || peer?.projectionActive != true ||
             p.optLong("input_window", -1) != generation || generation < 0 || w == 0) return done(false)
         // Shortcuts and typing can start an action without moving the pointer.
         if (method == "press_key" || method == "type_text") {
@@ -634,6 +711,7 @@ class SkydiveForeground : android.app.Service() {
         }
         ax.clearBinding()
         frameEpoch = SkydiveFrameEpoch()
+        displays.unregisterDisplayListener(displayListener)
         main.removeCallbacksAndMessages(null)
         gesture?.cancel()
         unregisterReceiver(locked)
