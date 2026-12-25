@@ -52,8 +52,9 @@ function serviceError(event, beforeCreation) {
   return error;
 }
 
-export function typedSession({instruction, voice = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel}) {
-  if (!voice) validate(instruction);
+export function typedSession({instruction, voice = false, waitForText = false, send, ready, close, commands, redirect, linkChanged, onStage, onLabel}) {
+  if (waitForText && (voice || instruction !== undefined)) throw Error('Invalid deferred text session');
+  if (!voice && !waitForText) validate(instruction);
   else if (instruction !== undefined) throw Error('Voice requires an empty initial instruction');
   let id, receipt, active = false, ended = false, disconnected = false;
   // Each result has its own client event ID. Its acknowledgement
@@ -164,7 +165,7 @@ export function typedSession({instruction, voice = false, send, ready, close, co
       if (!id) throw Error('Skydive answer required');
       if (event?.type === 'session.created') {
         if (active || receipt || event.session?.id !== id) throw Error('Skydive session mismatch');
-        if (voice) {
+        if (voice || waitForText) {
           clearTimeout(timeout);
           active = true;
           ready();

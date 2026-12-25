@@ -12,8 +12,8 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AutomaticMemoryManagementAndroidTest {
     @Test fun storeInitializesOnAndroidAndCoalescesEquivalentUnicodeWhitespace() {
-        val testContext = InstrumentationRegistry.getInstrumentation().context
-        val directory = Files.createTempDirectory(testContext.cacheDir.toPath(), "memory-management-fixture-")
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val directory = Files.createTempDirectory(context.cacheDir.toPath(), "memory-management-fixture-")
         val account = "a".repeat(64)
         val space = MultiNoteStore.GENERAL
         try {

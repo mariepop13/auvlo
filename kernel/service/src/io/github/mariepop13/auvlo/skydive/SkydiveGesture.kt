@@ -12,7 +12,8 @@ import org.json.JSONObject
 
 /** A continued stroke keeps one Android pointer down across separate commands. Main thread only. */
 internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen: Rect,
-    private val overlay: SkydiveOverlays, private val holdLimitMs: Long) {
+    private val overlay: SkydiveOverlays, private val holdLimitMs: Long,
+    private val localTarget: (Float, Float) -> Boolean = { _, _ -> false }) {
     private val main = Handler(Looper.getMainLooper())
     private var held: Touch? = null
     private var lastId = 0L
@@ -67,6 +68,8 @@ internal class SkydiveGesture(private val ax: SkydiveWindows, private val screen
         val y = p.optInt("y", p.optInt("from_y", -1)) * sy
         if (!screen.contains(x.toInt(), y.toInt())) return done(false)
         val phase = p.optString("phase")
+        if ((method == "click" || (method == "drag" && (phase == "down" || phase.isEmpty()))) &&
+            localTarget(x, y)) return done(false)
         val id = p.optLong("gesture_id", -1)
         val touch = held
         if (touch != null && (touch.pending || touch.cancelled || method != "drag" ||

@@ -13,6 +13,7 @@ import org.webrtc.PeerConnection.*
 import org.webrtc.RtpTransceiver.RtpTransceiverDirection.*
 import java.nio.ByteBuffer
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
 
 internal open class PeerEvents : Observer {
     val gathered = CompletableDeferred<Unit>()
@@ -39,16 +40,16 @@ internal class Description : SdpObserver {
     suspend fun await() = withTimeout(10_000) { result.await() }
 }
 
-internal class SkydivePeer(private val owner: SkydiveForeground, private val task: String,
+internal class SkydivePeer(private val owner: SkydiveForeground, private val task: String, private val textMode: Boolean,
     private val permission: Intent, private var size: Pair<Int, Int>) : AutoCloseable {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor { Thread(it, "Skydive-WebRTC") }.asCoroutineDispatcher()
     private val scope = CoroutineScope(worker + SupervisorJob())
     private val login = ChatLogin(owner)
-    private val voice = task.isEmpty()
+    private val voice = task.isEmpty() && !textMode
     private val ink = true
-    private val selectedMemory = voice && owner.supportsMemory && (owner.selectedMemoryRequired || owner.automaticMemoryRequired)
-    private val taskCard = voice && owner.supportsMemory && owner.taskMemorySessionEnabled
+    private val selectedMemory = (voice || textMode) && owner.supportsMemory && (owner.selectedMemoryRequired || owner.automaticMemoryRequired)
+    private val taskCard = (voice || textMode) && owner.supportsMemory && owner.taskMemorySessionEnabled
     private val memoryProbe = voice && owner.isMemoryProbePackage &&
         !owner.selectedMemoryRequired && !owner.automaticMemoryRequired && !owner.suppressMemory
     private var egl: EglBase? = null
@@ -66,6 +67,17 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     @Volatile private var closed = false
     @Volatile private var live = false
     @Volatile private var linkLost = false
+    @Volatile private var appliedCaptureSize: Pair<Int, Int>? = null
+    @Volatile var projectionStopped = false
+        private set
+    private val projectionResize = AtomicLong()
+    @Volatile private var observedProjectionResize = 0L
+    val projectionActive: Boolean
+        get() = live && !closed && !linkLost && !projectionStopped && appliedCaptureSize != null &&
+            observedProjectionResize == projectionResize.get()
+
+    fun projectionReady(expectedSize: Pair<Int, Int>): Boolean =
+        projectionActive && appliedCaptureSize == expectedSize
     private val calls = SkydiveCalls(owner, ::send, ::activate, { outcome ->
         when (outcome) {
             SkydiveCalls.Outcome.FINISHED -> finish(null)
@@ -75,7 +87,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
         }
     }, if (memoryProbe || taskCard) owner::onMemoryProbeResult else null,
         if (selectedMemory) owner::consumeSelectedMemory else null,
-        if (selectedMemory) owner::onSelectedMemoryResult else null, ::dispatch)
+        if (selectedMemory) owner::onSelectedMemoryResult else null,
+        if (voice) null else owner::onTypedReceipt, ::dispatch)
     private fun finish(reason: String?, denied: Boolean = false) {
         main.post { if (!closed) owner.end(reason, accessDenied = denied) }
     }
@@ -95,7 +108,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
 
     private fun dispatch(method: String, params: JSONObject, done: (Boolean) -> Unit) {
         if (method != "skydive_key_frame") return owner.dispatch(method, params, done)
-        val capturing = live && !closed && !linkLost && SkydiveForeground.active === owner &&
+        val capturing = projectionActive && SkydiveForeground.active === owner &&
             channel?.state() == DataChannel.State.OPEN
         done(capturing && screenEncoder?.requestKeyFrame() == true)
     }
@@ -103,6 +116,12 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
     fun interrupt() {
         screenEncoder?.cancelKeyFrame()
         calls.post("interrupt", JSONObject().put("deviceControlsLocked", owner.taskControlsLocked))
+    }
+
+    fun sendTyped(text: String): Boolean {
+        if (voice || closed || !live || linkLost || text.isBlank() || text.length > 8192) return false
+        calls.post("typed-followup", text)
+        return true
     }
 
     fun sendMemoryProbe(note: String): Boolean {
@@ -170,11 +189,16 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             try {
                 initialize(owner)
                 val context = EglBase.create().also { egl = it }.eglBaseContext
-                val encoder = SkydiveVideo(context, { owner.generation }, { epoch, stamp, w, h ->
+                val encoder = SkydiveVideo(context, { owner.generation }, { timestampNs ->
+                    if (projectionActive) owner.generationForFrame(timestampNs) else -1L
+                }, { epoch, stamp, w, h ->
                     if (live && !closed) main.post {
-                        if (!closed && owner.frame(epoch, stamp, w, h)) calls.post("frame", JSONObject()
-                            .put("input_window", epoch).put("frame_id", stamp).put("input_video_capture_ntp_ms", stamp)
-                            .put("width", w).put("height", h))
+                        if (!closed && owner.frame(epoch, stamp, w, h)) {
+                            calls.post("frame", JSONObject()
+                                .put("input_window", epoch).put("frame_id", stamp).put("input_video_capture_ntp_ms", stamp)
+                                .put("width", w).put("height", h))
+                            if (!voice) owner.onTextFrame()
+                        }
                     }
                 }, { finish("Video encoding failed") })
                 screenEncoder = encoder
@@ -204,7 +228,8 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                     peer.addTransceiver(mic, RtpTransceiver.RtpTransceiverInit(SEND_RECV))
                 } else peer.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO,
                     RtpTransceiver.RtpTransceiverInit(SEND_ONLY))
-                val source = f.createVideoSource(true).also { video = it }
+                // The capturer supplies local monotonic timestamps for the generation cutoff.
+                val source = f.createVideoSource(true, false).also { video = it }
                 source.adaptOutputFormat(size.first, size.second, SkydiveVideo.MAX_FPS)
                 track = f.createVideoTrack("screen", source)
                 val sender = peer.addTransceiver(track, RtpTransceiver.RtpTransceiverInit(SEND_ONLY)).sender
@@ -234,6 +259,7 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 if (closed) return@launch
                 stage = "Answer"
                 calls.post("start", JSONObject().put("id", answer.id()).put("task", task).put("ink", ink)
+                    .put("textMode", textMode)
                     .put("deviceControlsLocked", owner.taskControlsLocked)
                     .apply { if (memoryProbe || taskCard) put("memoryProbe", true); if (taskCard) put("taskCard", true); if (selectedMemory) put("selectedMemory", true); if (owner.automaticMemoryRequired) { put("automaticMemory", true); if (owner.expandedAutomaticMemory) put("expandedAutomaticMemory", true); if (owner.automaticTaskManagement) {
                         put("manageTasks", true)
@@ -260,7 +286,11 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             size = next
             try {
                 video?.adaptOutputFormat(next.first, next.second, SkydiveVideo.MAX_FPS)
-                capture?.changeCaptureFormat(next.first, next.second, SkydiveVideo.MAX_FPS)
+                capture?.let {
+                    appliedCaptureSize = null
+                    it.changeCaptureFormat(next.first, next.second, SkydiveVideo.MAX_FPS)
+                    appliedCaptureSize = next
+                }
             } catch (_: Exception) { finish("Screen resize failed") }
         }
     }
@@ -271,9 +301,18 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
             try {
                 if (closed) return@launch
                 val capturer = ScreenCapturerAndroid(permission, object : MediaProjection.Callback() {
-                    override fun onStop() = finish(null)
+                    override fun onStop() {
+                        projectionStopped = true
+                        finish("Screen sharing stopped")
+                    }
+
                     override fun onCapturedContentResize(width: Int, height: Int) {
-                        main.post { if (!closed) owner.observe() }
+                        // Block capture and commands before this callback reaches the main thread.
+                        val revision = projectionResize.incrementAndGet()
+                        main.post {
+                            if (!closed) owner.projectionResized()
+                            observedProjectionResize = revision
+                        }
                     }
                 })
                 val helper = SurfaceTextureHelper.create("Skydive-screen", egl!!.eglBaseContext)
@@ -281,12 +320,20 @@ internal class SkydivePeer(private val owner: SkydiveForeground, private val tas
                 val sink = video!!.capturerObserver
                 capturer.initialize(helper, owner, object : CapturerObserver by sink {
                     override fun onFrameCaptured(frame: VideoFrame) {
-                        if (live && !closed && owner.generation >= 0) sink.onFrameCaptured(frame)
+                        val capturedAt = System.nanoTime()
+                        val currentSize = appliedCaptureSize ?: return
+                        if (!projectionActive || frame.rotatedWidth != currentSize.first ||
+                            frame.rotatedHeight != currentSize.second || owner.generationForFrame(capturedAt) < 0) return
+                        // Keep a timestamp in our own clock domain through WebRTC's asynchronous queues.
+                        val stamped = VideoFrame(frame.buffer, frame.rotation, capturedAt)
+                        stamped.retain()
+                        try { sink.onFrameCaptured(stamped) } finally { stamped.release() }
                     }
                 })
                 capture = capturer
                 live = true
                 capturer.startCapture(size.first, size.second, SkydiveVideo.MAX_FPS)
+                appliedCaptureSize = size
                 main.post { if (!closed) owner.connected(voice) }
             } catch (_: Exception) { finish("Screen capture failed") }
         }

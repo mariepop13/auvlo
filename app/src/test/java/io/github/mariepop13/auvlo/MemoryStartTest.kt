@@ -6,6 +6,7 @@ import io.github.mariepop13.auvlo.skydive.MultiNoteStore.*
 import io.github.mariepop13.auvlo.skydive.AutomaticMemoryBroker
 import io.github.mariepop13.auvlo.skydive.AutomaticMemoryCapture
 import io.github.mariepop13.auvlo.skydive.TaskCard
+import io.github.mariepop13.auvlo.skydive.investigationMarker
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Rule
@@ -23,6 +24,92 @@ class MemoryStartTest {
         assertTrue(store.enable())
         assertTrue(store.setAutomaticMemory(state().version, true))
         assertTrue(store.setTaskManagementEnabled(state().version, true))
+    }
+
+    @Test fun investigationSurvivesTimeoutButNeverStartsAnAction() {
+        val saved = review()
+        val capture = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope, saved.reviewed))
+        val marker = requireNotNull(investigationMarker("Peux-tu investiguer sur les trains locaux?"))
+        fun record() = capture.capture(marker, true, 9000L) { version, candidate ->
+            store.applyAutomaticCandidate(scope.account, scope.space, version, candidate) { capture.mayResume }
+        }
+        assertFalse(record())
+        capture.acknowledge(true)
+        assertTrue(record())
+        assertFalse(record())
+        capture.close()
+        assertFalse(capture.mayResume)
+        assertFalse(record())
+        val reopened = MultiNoteStore(temporary.root.toPath(), scope.account, scope.space)
+        val next = requireNotNull(Selector.automaticSelection(reopened, scope))
+        val task = requireNotNull(next.context).tasks.single()
+        assertEquals("Research: les trains locaux", task.goal)
+        assertEquals("Request received", task.progress)
+        assertTrue(task.next.isNotBlank())
+        assertTrue(store.setAutomaticMemory(state().version, false))
+        assertNull(Selector.automaticSelection(reopened, scope))
+    }
+
+    @Test fun interruptedCaptureRestoresOnlyAnAcknowledgedLocalDraftOnExplicitChoice() {
+        val capture = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope, review().reviewed))
+        val text = "Compare weekend schedules"
+        fun save() = capture.mayResume && store.keepDraft(capture.version, text, 100L)
+        assertFalse(save())
+        capture.acknowledge(true)
+        assertTrue(save())
+        capture.close()
+        assertFalse(save())
+        val reopened = MultiNoteStore(temporary.root.toPath(), scope.account, scope.space)
+        val next = requireNotNull(Selector.automaticSelection(reopened, scope))
+        assertNull(next.context)
+        assertEquals(text, reopened.recoverDraft(next.version, 200L, consume = false))
+        assertEquals(text, reopened.recoverDraft(next.version, 201L, consume = true))
+        assertNull(reopened.recoverDraft(next.version, 202L, consume = false))
+    }
+
+    @Test fun draftsAreLocalSingleUseAndExpireOnRevocationOrTimeout() {
+        val v = state().version
+        val reopened = MultiNoteStore(temporary.root.toPath(), scope.account, scope.space)
+        assertFalse(store.keepDraft(v, "password: test", 100L))
+        assertTrue(store.keepDraft(v, "Draft only", 100L))
+        assertNull(review().reviewed.context)
+        assertEquals("Draft only", reopened.recoverDraft(v, 200L, false))
+        assertEquals("Draft only", reopened.recoverDraft(v, 300L, true))
+        assertNull(reopened.recoverDraft(v, 400L, false))
+        assertTrue(store.keepDraft(v, "Draft only", 100L))
+        assertNull(reopened.recoverDraft(v, 3600100L, false))
+        assertTrue(store.keepDraft(v, "Draft only", 100L))
+        assertTrue(store.setAutomaticMemory(v, false))
+        assertFalse(store.keepDraft(state().version, "Private", 200L))
+        assertTrue(store.setAutomaticMemory(state().version, true))
+        assertNull(reopened.recoverDraft(state().version, 300L, false))
+        assertFalse(store.keepDraft(v, "Expired", 400L))
+    }
+
+    @Test fun draftIsBoundToAccountAndClearedWhenLibraryIsPaused() {
+        val version = state().version
+        val foreign = MultiNoteStore(temporary.root.toPath(), "b".repeat(64), scope.space)
+        assertTrue(store.keepDraft(version, "Short local draft", 100L))
+        assertNull(foreign.recoverDraft(version, 200L, true))
+        assertEquals("Short local draft", store.recoverDraft(version, 200L, false))
+        assertTrue(store.pause(version))
+        assertNull(store.recoverDraft(state().version, 300L, false))
+        assertTrue(store.enable(state().version))
+        assertNull(store.recoverDraft(state().version, 400L, false))
+    }
+
+    @Test fun refuseSensitiveAmbiguousAndRevokedResearch() {
+        for (text in listOf("What time is it?", "Ne recherche pas ceci", "Research https://example.com",
+                "Research my password", "Research 123", "Compare a@b.com", "Research dogs then send files"))
+            assertNull(investigationMarker(text))
+        val capture = AutomaticMemoryCapture(AutomaticMemoryBroker.Request(scope, review().reviewed))
+        capture.acknowledge(true)
+        assertTrue(store.pause(state().version))
+        assertFalse(capture.capture(requireNotNull(investigationMarker("Please research local trains")), true, 5000L) { v, c ->
+            store.applyAutomaticCandidate(scope.account, scope.space, v, c) { true }
+        })
+        assertTrue(state().tasks.isEmpty())
+        assertFalse(store.keepDraft(state().version, "Draft only", 100L))
     }
 
     @Test fun shortcutDefaultsToNoMemoryAndDoesNotGrantLibraryPermissions() {

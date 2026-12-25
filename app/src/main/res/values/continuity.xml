@@ -1,0 +1,12 @@
+<resources>
+    <string name="duration_title">Session duration</string>
+    <string name="duration_minutes">%1$d min</string>
+    <string name="duration_help">%1$d min maximum. Auvlo warns you one minute before stopping. Skydive may end sooner.</string>
+    <string name="duration_warning">One minute left. Auvlo will stop sharing. Start a new session to continue.</string>
+    <string name="continue_task">Unfinished task available. Ask Auvie to continue when ready.</string>
+    <string name="continue_preview">To continue an unfinished task, ask Auvie after starting. Nothing runs automatically.</string>
+    <string name="draft_restore">Restore draft</string>
+    <string name="draft_discard">Discard</string>
+    <string name="draft_available">Unsent draft available. Tap Auvie to review it.</string>
+    <string name="draft_info">When the session ends, a short unsent draft can be restored on this phone for one hour. It is never sent automatically.</string>
+</resources>

@@ -17,6 +17,7 @@ internal class SkydiveCalls(
     private val memoryProbeResult: ((Boolean) -> Unit)? = null,
     private val consumeSelectedMemory: ((String) -> String?)? = null,
     private val selectedMemoryResult: ((String, Boolean) -> Unit)? = null,
+    private val typedReceipt: ((Boolean) -> Unit)? = null,
     private val dispatch: (String, JSONObject, (Boolean) -> Unit) -> Unit,
 ) : AutoCloseable {
     enum class Outcome { FINISHED, FAILED, ACCESS_DENIED, LIMITED }
@@ -49,6 +50,13 @@ internal class SkydiveCalls(
                     Unit
                 }
                 engine.function("sendMessage") { if (!closed) send(it[0] as String, it.getOrNull(1) as? String) }
+                if (typedReceipt != null) {
+                    engine.function("typedReceipt") { args ->
+                        val accepted = args[0] == true
+                        main.post { if (!closed) typedReceipt.invoke(accepted) }
+                        Unit
+                    }
+                }
                 if (memoryProbeResult != null) {
                     engine.function("memoryProbeResult") { args ->
                         if (!closed) main.post { if (!closed) memoryProbeResult.invoke(args[0] == true) }

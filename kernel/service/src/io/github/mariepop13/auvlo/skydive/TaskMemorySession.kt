@@ -41,16 +41,17 @@ internal object TaskMemoryAccess {
 }
 
 /** Main-thread gate owned by one explicitly started session. A receipt alone never authorizes actions. */
-internal class TaskMemorySession(enabled: Boolean, controlsRequested: Boolean = false) {
+internal class TaskMemorySession(enabled: Boolean, controlsRequested: Boolean = false,
+    private val controlsAllowed: Boolean = true) {
     private var pendingApproval = enabled && controlsRequested
-    var controlsLocked = enabled
+    var controlsLocked = enabled || !controlsAllowed
         private set
     private var receipt = false
     private var captureAllowed = enabled
     private var count = 0
     private var lastAttempt: Long? = null
 
-    val canUnlock get() = controlsLocked && receipt
+    val canUnlock get() = controlsAllowed && controlsLocked && receipt
     /** Consume the Start decision once, including on a negative receipt. */
     fun acknowledge(received: Boolean): Boolean {
         val approved = pendingApproval

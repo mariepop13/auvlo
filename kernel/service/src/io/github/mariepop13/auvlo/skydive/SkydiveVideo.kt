@@ -62,8 +62,14 @@ internal class PictureClock(
     }
 }
 
+/** An input generation can only use frames admitted after it started. */
+internal data class SkydiveFrameEpoch(val generation: Long = -1, val startedAtNs: Long = 0) {
+    fun forFrame(timestampNs: Long): Long = if (timestampNs >= startedAtNs) generation else -1
+}
+
 internal class SkydiveVideo(context: EglBase.Context,
-    val generation: () -> Long, val frame: (Long, Long, Int, Int) -> Unit,
+    val generation: () -> Long, val generationForFrame: (Long) -> Long,
+    val frame: (Long, Long, Int, Int) -> Unit,
     val failed: () -> Unit) : VideoEncoderFactory {
     companion object {
         const val MAX_FPS = 30
@@ -122,7 +128,8 @@ internal class SkydiveVideo(context: EglBase.Context,
             private val inputs = java.util.concurrent.ConcurrentHashMap<Long, Long>()
             override fun encode(frame: VideoFrame, info: VideoEncoder.EncodeInfo): VideoCodecStatus {
                 if (inputs.size > 64) inputs.clear()
-                val epoch = generation()
+                val epoch = generationForFrame(frame.timestampNs)
+                if (epoch < 0) return VideoCodecStatus.NO_OUTPUT
                 inputs[frame.timestampNs / 1_000_000] = epoch
                 // WebRTC receives the next real input frame. Never resubmit cached output.
                 val requested = if (takeKeyFrameRequest(epoch))
@@ -144,7 +151,9 @@ internal class SkydiveVideo(context: EglBase.Context,
                                 .setFrameType(image.frameType).setQp(image.qp).createEncodedImage()
                             try {
                                 val epoch = inputs.remove(image.captureTimeNs / 1_000_000)
-                                if (epoch != null && epoch >= 0) frame(epoch, stamp, image.encodedWidth, image.encodedHeight)
+                                // Keep codec references intact, but never publish input metadata for a retired picture.
+                                if (epoch != null && epoch == generationForFrame(image.captureTimeNs))
+                                    frame(epoch, stamp, image.encodedWidth, image.encodedHeight)
                                 timed
                             } catch (failure: Throwable) {
                                 timed.release()

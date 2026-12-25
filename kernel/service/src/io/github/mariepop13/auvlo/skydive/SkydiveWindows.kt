@@ -35,6 +35,7 @@ class SkydiveWindows : AccessibilityService() {
     override fun onInterrupt() { SkydiveForeground.active?.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = SkydiveForeground.active ?: return
+        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) active.keyboardChanged()
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()
     }

@@ -329,6 +329,43 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
         return Recall(task, notes)
     }
 
+    // A private, expiring editor buffer. Never included in library selection or recaps.
+    private val draftPath get() = directory.resolve("$space.draft")
+    private fun draftAllowed(expected: Version): Boolean {
+        val current = (readLocked() as? Read.Loaded)?.state ?: return false
+        return space == GENERAL && current.mode == Mode.ENABLED && current.automaticMemory &&
+            current.version == expected
+    }
+
+    fun keepDraft(expected: Version, text: String, now: Long): Boolean = synchronized(lock) {
+        if (!draftAllowed(expected) || text.isBlank() || !safeAutomaticText(1024, text) ||
+            !AutomaticMemoryAnnotation.canReference(TaskCard(text, "", "")) ||
+            Regex("""(?i)\b(?:pin|nip|code|otp|passcode|credit card|carte bancaire)\b|\d{4,}""").containsMatchIn(text))
+            return false
+        runCatching {
+            val bytes = JSONObject().put("epoch", expected.epoch.toString()).put("time", now)
+                .put("draft", text).toString().toByteArray()
+            val tmp = Files.createTempFile(directory, ".memory-", ".tmp")
+            try {
+                Files.write(tmp, bytes)
+                Files.move(tmp, draftPath, ATOMIC_MOVE, REPLACE_EXISTING)
+            } finally { Files.deleteIfExists(tmp) }
+            true
+        }.getOrDefault(false)
+    }
+
+    fun recoverDraft(expected: Version, now: Long, consume: Boolean): String? = synchronized(lock) {
+        if (!draftAllowed(expected) || !Files.isRegularFile(draftPath, NOFOLLOW_LINKS)) return null
+        runCatching {
+            require(Files.size(draftPath) in 1L..8192L)
+            val record = JSONObject(String(Files.readAllBytes(draftPath), Charsets.UTF_8))
+            val valid = record.getString("epoch") == expected.epoch.toString() &&
+                now - record.getLong("time") in 0L until 3_600_000L
+            if (consume || !valid) Files.deleteIfExists(draftPath)
+            if (valid) record.getString("draft") else null
+        }.getOrNull()
+    }
+
     private fun eraseSpace(): Boolean = synchronized(lock) {
         runCatching {
             if (Files.isDirectory(directory, NOFOLLOW_LINKS)) {
@@ -336,6 +373,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
                     entries.forEach { if (Files.isRegularFile(it, NOFOLLOW_LINKS)) Files.deleteIfExists(it) }
                 }
             }
+            Files.deleteIfExists(draftPath)
             Files.deleteIfExists(path)
             true
         }.getOrDefault(false)
@@ -351,6 +389,7 @@ internal class MultiNoteStore(private val root: Path, private val scope: String,
 
     private fun commit(state: State): Boolean = runCatching {
         require(valid(state))
+        if (state.mode != Mode.ENABLED || !state.automaticMemory) Files.deleteIfExists(draftPath)
         val bytes = encode(state).toString().toByteArray(Charsets.UTF_8)
         require(bytes.size <= MAX_BYTES)
         Files.createDirectories(directory)

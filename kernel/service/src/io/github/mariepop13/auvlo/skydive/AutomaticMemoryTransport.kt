@@ -150,6 +150,8 @@ internal class AutomaticMemoryCapture(val request: AutomaticMemoryBroker.Request
     private val appended = mutableSetOf<Pair<String, String>>()
     private val completedCards = mutableSetOf<TaskCard>()
 
+    val mayResume get() = !closed && acknowledged
+
     fun acknowledge(ok: Boolean) { if (!closed) acknowledged = ok }
 
     fun capture(label: String, generationCurrent: Boolean, now: Long,

@@ -32,6 +32,10 @@ import androidx.browser.auth.AuthTabIntent
 import androidx.browser.customtabs.CustomTabsClient
 import io.github.mariepop13.auvlo.art.*
 import io.github.mariepop13.auvlo.skydive.DiscreetCursorIdle
+import io.github.mariepop13.auvlo.skydive.ENTER_TO_SEND
+import io.github.mariepop13.auvlo.skydive.ScreenshotPrivacy
+import io.github.mariepop13.auvlo.skydive.SessionDuration
+import androidx.core.content.edit
 import io.github.mariepop13.auvlo.skydive.MemoryAvailability
 import io.github.mariepop13.auvlo.skydive.MemoryProbeResume
 import io.github.mariepop13.auvlo.skydive.TaskMemoryAccess
@@ -48,7 +52,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import java.net.UnknownHostException
 
-class MainActivity : ComponentActivity() {
+open class MainActivity : ComponentActivity() {
     // Only the state-checked loopback request can authenticate the user.
     private val authTab = AuthTabIntent.registerActivityResultLauncher(this) { result ->
         if (result.resultCode == AuthTabIntent.RESULT_CANCELED) cancelCallback?.invoke()
@@ -78,14 +82,20 @@ class MainActivity : ComponentActivity() {
     private var accessStep = AccessStep.INTRO
     private var accessDenied = false
     private var widgetStart = false
+    private val isTileActivity get() = this is TileStartActivity
     private var offerWidget = false
     private var memoryUi: MemoryLibraryUi? = null
-    private data class ReviewedMemoryStart(val memory: MemoryStart, val deviceControls: Boolean)
+    private data class ReviewedMemoryStart(val memory: MemoryStart?, val deviceControls: Boolean,
+        val account: String?, val policy: DeviceControls, val returnToCaller: Boolean)
+    private var pendingText = false
+    private val dictationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!granted) Toast.makeText(this, R.string.text_permission, Toast.LENGTH_SHORT).show()
+    }
     private var pendingMemoryStart: ReviewedMemoryStart? = null
     private var pendingStart = false
         set(value) {
             field = value
-            if (!value) pendingMemoryStart = null
+            if (!value) { pendingMemoryStart = null; pendingText = false }
         }
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
@@ -114,7 +124,7 @@ class MainActivity : ComponentActivity() {
         controlsWait.deadline = if (selectedStartInterrupted) 0L else state?.getLong("controlsDeadline") ?: 0L
         if (selectedStartInterrupted) message = getString(R.string.memory_start_interrupted)
         accessDenied = state?.getBoolean("accessDenied") == true
-        widgetStart = !selectedStartInterrupted && (state?.getBoolean("widgetStart") ?: isWidgetStart(intent))
+        widgetStart = !selectedStartInterrupted && (state?.getBoolean("widgetStart") ?: isShortcutStart(intent))
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
@@ -518,7 +528,7 @@ class MainActivity : ComponentActivity() {
         ) { label, run ->
             options.menu.add(label).setOnMenuItemClickListener { run(); true }
         }
-        if (session?.taskControlsLocked == true) {
+        if (session?.canUnlockTaskControls == true) {
             options.menu.add(R.string.task_card_unlock).apply {
                 isEnabled = session.canUnlockTaskControls
                 setOnMenuItemClickListener {
@@ -624,17 +634,21 @@ class MainActivity : ComponentActivity() {
 
     private fun openMemoryLibrary() = openMemoryFlow(start = false)
 
-    private fun openMemoryFlow(start: Boolean) {
+    private fun openMemoryFlow(start: Boolean, allowVoiceFallback: Boolean = true, returnToCaller: Boolean = false) {
         if (!canUseMemoryLibrary()) return
         if (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) == null) {
-            if (start) startVoice()
+            if (start && allowVoiceFallback) startVoice(returnToCaller = returnToCaller)
             else Toast.makeText(this, R.string.task_card_scope_missing, Toast.LENGTH_LONG).show()
             return
         }
         memoryUi?.dismiss()
         val ui = MemoryLibraryUi(this, ::canUseMemoryLibrary,
-            launch = { choice, deviceControls ->
-                if (canUseMemoryLibrary()) startVoice(choice, deviceControls)
+            textStart = { choice ->
+                if (canUseMemoryLibrary()) beginSession(choice, textMode = true, returnToCaller = returnToCaller)
+            },
+            allowDictation = { dictationPermission.launch(Manifest.permission.RECORD_AUDIO) },
+            launch = { choice ->
+                if (canUseMemoryLibrary()) startVoice(choice, returnToCaller = returnToCaller)
             })
         memoryUi = ui
         if (start) ui.showStart() else ui.show()
@@ -795,21 +809,49 @@ class MainActivity : ComponentActivity() {
             }
         } else {
             caption(R.string.memory_nav_session)
-            body.addView(this@MainActivity.cursorSwitch(secondary).apply {
-                setTextColor(ink)
-                val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
-                thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, secondary))
-                trackTintList = android.content.res.ColorStateList(states,
-                    intArrayOf(0xff267781.toInt(), outline))
-                background = ripple()
-                isChecked = setup.getBoolean(DiscreetCursorIdle.PREF_KEY, false)
-                setOnCheckedChangeListener { _, checked ->
-                    if (canUse()) setup.edit().putBoolean(DiscreetCursorIdle.PREF_KEY, checked).apply()
+            fun addToggle(title: Int, icon: Int, key: String, default: Boolean) {
+                val toggle = this@MainActivity.sessionSwitch(secondary, title, icon).apply {
+                    setTextColor(ink)
+                    val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+                    thumbTintList = android.content.res.ColorStateList(states, intArrayOf(accent, secondary))
+                    trackTintList = android.content.res.ColorStateList(states,
+                        intArrayOf(0xff267781.toInt(), outline))
+                    background = ripple()
+                    isChecked = setup.getBoolean(key, default)
+                    setOnCheckedChangeListener { _, checked ->
+                        if (canUse()) setup.edit { putBoolean(key, checked) }
+                    }
                 }
-            }, MATCH_PARENT, WRAP_CONTENT)
+                body.addView(toggle, MATCH_PARENT, WRAP_CONTENT)
+            }
+            addToggle(R.string.discreet_cursor, R.drawable.ic_preview_settings_cursor, DiscreetCursorIdle.PREF_KEY, false)
+            addToggle(R.string.enter_to_send, R.drawable.ic_text_send, ENTER_TO_SEND, true)
+            row(R.string.controls_title, R.drawable.ic_preview_settings_cursor, navigates = true) {
+                chooseDeviceControls()
+            }
+            note(DeviceControls.read(this@MainActivity, login.taskMemoryScope()).label)
+            val minutes = SessionDuration.normalize(setup.getInt(SessionDuration.KEY, 10))
+            val durations = SessionDuration.options.map { getString(R.string.duration_minutes, it) }
+            row(R.string.duration_title, R.drawable.ic_preview_settings_tile, navigates = true) {
+                dialog = AlertDialog.Builder(this@MainActivity).setTitle(R.string.duration_title)
+                    .setSingleChoiceItems(durations.toTypedArray(), SessionDuration.options.indexOf(minutes)) { picker, index ->
+                        picker.dismiss()
+                        if (canUse()) {
+                            setup.edit { putInt(SessionDuration.KEY, SessionDuration.options[index]) }
+                            show(Page.SETTINGS, rebuild = true)
+                        }
+                    }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                        listView.filterTouchesWhenObscured = true
+                    }
+            }
+            note(R.string.duration_help).text = getString(R.string.duration_help, minutes)
+            row(R.string.screenshot_privacy_title, R.drawable.ic_memory_settings, navigates = true) {
+                chooseScreenshotPrivacy()
+            }
+            note(ScreenshotPrivacy.read(setup).label())
+            note(R.string.screenshot_privacy_scope)
             fun shortcutLabel() = when (shortcutState()?.shortcut) {
-                Shortcut.MEMORY_ONLY -> R.string.shortcut_memory
-                Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_both
+                Shortcut.MEMORY_ONLY, Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_memory
                 Shortcut.REVIEW -> R.string.shortcut_review
                 else -> R.string.shortcut_default
             }
@@ -817,13 +859,17 @@ class MainActivity : ComponentActivity() {
             body.addSettingsSection(R.string.memory_library_settings) { panel ->
                 val memory = MemoryLibraryUi(this@MainActivity,
                     canUse = { canUse() && panel.isAttachedToWindow && panel.isShown },
-                    sessionActions = ::addLibrarySessionMemory, launch = { _, _ -> })
+                    sessionActions = ::addLibrarySessionMemory, launch = {})
                 memory.renderSettings(panel) { shortcutSummary?.setText(shortcutLabel()) }
             }
             body.addSettingsSection(R.string.memory_nav_quick_access, initiallyOpen = quickAccessExpanded, onToggle = { expanded ->
                 quickAccessExpanded = expanded
                 if (!expanded) shortcutSummary = null
             }) { panel ->
+                row(R.string.shortcut_mode, R.drawable.ic_preview_settings_tile, navigates = true, parent = panel) {
+                    chooseShortcutMode()
+                }
+                note(shortcutMode(true).label, panel)
                 row(R.string.shortcut_title, R.drawable.ic_preview_settings_tile, navigates = true, parent = panel) {
                     chooseShortcut()
                 }
@@ -877,6 +923,68 @@ class MainActivity : ComponentActivity() {
     private fun shortcutState() =
         (MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.read() as? MultiNoteStore.Read.Loaded)?.state
 
+    private fun ScreenshotPrivacy.label(): Int = when (this) {
+        ScreenshotPrivacy.PRIVATE_PANELS -> R.string.screenshot_privacy_private_panels
+        ScreenshotPrivacy.ALWAYS -> R.string.screenshot_privacy_always
+        ScreenshotPrivacy.ALLOW -> R.string.screenshot_privacy_allow
+    }
+
+    private fun chooseScreenshotPrivacy() {
+        val current = ScreenshotPrivacy.read(setup)
+        fun canChange() = page == Page.SETTINGS && canUseMemoryNavigation() && visible.value === this
+
+        val modes = ScreenshotPrivacy.entries
+        val labels = modes.map { getString(it.label()) }.toTypedArray()
+        dialog = AlertDialog.Builder(this).setTitle(R.string.screenshot_privacy_title)
+            .setSingleChoiceItems(labels, modes.indexOf(current)) { picker, index ->
+                picker.dismiss()
+                val mode = modes[index]
+                if (mode == current || !canChange()) return@setSingleChoiceItems
+                if (ScreenshotPrivacy.select(setup, mode)) {
+                    show(Page.SETTINGS, rebuild = true)
+                } else {
+                    dialog = AlertDialog.Builder(this).setTitle(R.string.screenshot_privacy_allow)
+                        .setMessage(R.string.screenshot_privacy_warning)
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .setPositiveButton(R.string.screenshot_privacy_allow) { _, _ ->
+                            if (canChange() && ScreenshotPrivacy.select(setup, mode, confirmed = true)) {
+                                show(Page.SETTINGS, rebuild = true)
+                            }
+                        }.show().apply {
+                            getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+                        }
+                }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
+    private fun chooseDeviceControls() {
+        val account = login.taskMemoryScope() ?: return
+        val current = DeviceControls.read(this, account)
+        fun save(mode: DeviceControls) {
+            if (page != Page.SETTINGS || !canUseMemoryNavigation() ||
+                visible.value !== this || account != login.taskMemoryScope()) return
+            mode.save(this, account)
+            show(Page.SETTINGS, rebuild = true)
+        }
+        val modes = DeviceControls.entries
+        dialog = AlertDialog.Builder(this).setTitle(R.string.controls_title)
+            .setSingleChoiceItems(modes.map { getString(it.label) }.toTypedArray(), modes.indexOf(current)) { picker, i ->
+                picker.dismiss()
+                val mode = modes[i]
+                if (mode == current) return@setSingleChoiceItems
+                if (mode != DeviceControls.ALWAYS) save(mode)
+                else dialog = AlertDialog.Builder(this).setTitle(R.string.controls_always_title)
+                    .setMessage(R.string.controls_disclosure)
+                    .setNegativeButton(android.R.string.cancel, null)
+                    .setPositiveButton(R.string.controls_always) { _, _ -> save(mode) }
+                    .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
     private fun chooseShortcut() {
         val account = login.taskMemoryScope() ?: return
         val state = shortcutState()
@@ -889,8 +997,8 @@ class MainActivity : ComponentActivity() {
         val choices = mutableListOf(Shortcut.WITHOUT_MEMORY to R.string.shortcut_default)
         if (eligible) {
             choices.add(Shortcut.MEMORY_ONLY to R.string.shortcut_memory)
-            choices.add(Shortcut.MEMORY_AND_CONTROLS to R.string.shortcut_both)
         }
+        val selected = if (state.shortcut == Shortcut.MEMORY_AND_CONTROLS) Shortcut.MEMORY_ONLY else state.shortcut
         fun save(choice: Shortcut) {
             if (page != Page.SETTINGS || !canUseMemoryNavigation() || login.taskMemoryScope() != account ||
                 MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.setShortcut(state.version, choice) != true) {
@@ -903,13 +1011,12 @@ class MainActivity : ComponentActivity() {
         }
         dialog = AlertDialog.Builder(this).setTitle(R.string.shortcut_title)
             .setSingleChoiceItems(choices.map { getString(it.second) }.toTypedArray(),
-                choices.indexOfFirst { it.first == state.shortcut }) { picker, index ->
+                choices.indexOfFirst { it.first == selected }) { picker, index ->
                 picker.dismiss()
                 val (choice, label) = choices[index]
-                if (choice == state.shortcut) return@setSingleChoiceItems
+                if (choice == selected) return@setSingleChoiceItems
                 val details = when (choice) {
                     Shortcut.WITHOUT_MEMORY -> R.string.shortcut_default_help
-                    Shortcut.MEMORY_AND_CONTROLS -> R.string.shortcut_both_help
                     else -> R.string.shortcut_memory_help
                 }
                 val explanation = if (choice == Shortcut.WITHOUT_MEMORY) getString(details)
@@ -924,22 +1031,66 @@ class MainActivity : ComponentActivity() {
             }
     }
 
-    private fun startShortcut() {
-        if (!MemoryAvailability.supported(this)) return startVoice()
+    private fun shortcutMode(tile: Boolean) =
+        ShortcutMode.resolve(tile, setup.getString(ShortcutMode.KEY, null))
+
+    private fun chooseShortcutMode() {
+        val modes = ShortcutMode.entries
+        dialog = AlertDialog.Builder(this).setTitle(R.string.shortcut_picker)
+            .setSingleChoiceItems(modes.map { getString(it.label) }.toTypedArray(),
+                modes.indexOf(shortcutMode(true))) { picker, index ->
+                picker.dismiss()
+                if (page == Page.SETTINGS && canUseMemoryNavigation()) {
+                    setup.edit { putString(ShortcutMode.KEY, modes[index].name) }
+                    quickAccessExpanded = true
+                    show(Page.SETTINGS, rebuild = true)
+                }
+            }.setNegativeButton(android.R.string.cancel, null).show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
+    private fun askShortcutMode() {
+        val modes = listOf(ShortcutMode.VOICE, ShortcutMode.TEXT)
+        dialog = AlertDialog.Builder(this).setTitle(R.string.shortcut_prompt)
+            .setItems(modes.map { getString(it.label) }.toTypedArray()) { picker, index ->
+                picker.dismiss()
+                if (visible.value === this && canUseMemoryLibrary()) startShortcut(modes[index])
+            }.setNegativeButton(android.R.string.cancel) { _, _ -> finishTile() }
+            .setOnCancelListener { finishTile() }.show().apply {
+                listView.filterTouchesWhenObscured = true
+            }
+    }
+
+    private fun startShortcut(mode: ShortcutMode) {
+        if (mode == ShortcutMode.ASK) return
+        val text = mode == ShortcutMode.TEXT
+        fun launch(memory: MemoryStart) = beginSession(memory, textMode = text, returnToCaller = isTileActivity)
+        fun review() {
+            openMemoryFlow(start = true, allowVoiceFallback = !text, returnToCaller = isTileActivity)
+        }
+        if (!MemoryAvailability.supported(this)) {
+            if (!text) startVoice(returnToCaller = isTileActivity)
+            else {
+                Toast.makeText(this, R.string.memory_start_interrupted, Toast.LENGTH_LONG).show()
+                finishTile()
+            }
+            return
+        }
         if (!canUseMemoryLibrary()) return
-        val account = login.taskMemoryScope() ?: return startVoiceFromHome()
-        val store = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) ?: return startVoiceFromHome()
+        val account = login.taskMemoryScope() ?: return review()
+        val store = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL) ?: return review()
         val stored = store.read()
-        if (stored == MultiNoteStore.Read.Missing) return startVoice(MemoryStart.Suppress)
-        val state = (stored as? MultiNoteStore.Read.Loaded)?.state ?: return startVoiceFromHome()
+        if (stored == MultiNoteStore.Read.Missing) return launch(MemoryStart.Suppress)
+        val state = (stored as? MultiNoteStore.Read.Loaded)?.state ?: return review()
         when (state.shortcut) {
-            Shortcut.WITHOUT_MEMORY -> startVoice(MemoryStart.Suppress)
-            Shortcut.REVIEW -> startVoiceFromHome()
+            Shortcut.WITHOUT_MEMORY -> launch(MemoryStart.Suppress)
+            Shortcut.REVIEW -> review()
             Shortcut.MEMORY_ONLY, Shortcut.MEMORY_AND_CONTROLS -> {
                 val scope = MultiNoteContextSelector.Scope(account, MultiNoteStore.GENERAL)
                 val selection = MultiNoteContextSelector.automaticSelection(store, scope)
-                    ?.takeIf { it.version == state.version } ?: return startVoiceFromHome()
-                startVoice(MemoryStart.Automatic(scope, selection), state.shortcut == Shortcut.MEMORY_AND_CONTROLS)
+                    ?.takeIf { it.version == state.version } ?: return review()
+                launch(MemoryStart.Automatic(scope, selection))
             }
         }
     }
@@ -949,18 +1100,48 @@ class MainActivity : ComponentActivity() {
         else startVoice()
     }
 
-    private fun startVoice(memory: MemoryStart? = null, deviceControls: Boolean = false) {
+    private fun startVoice(memory: MemoryStart? = null, returnToCaller: Boolean = false) =
+        beginSession(memory, textMode = false, returnToCaller = returnToCaller)
+
+    private fun beginSession(memory: MemoryStart?, textMode: Boolean, returnToCaller: Boolean = false) {
         if (page != Page.HOME || accessDenied || signing || live || pendingStart) return
+        if (!login.signedIn) return show(Page.SIGN_IN)
+        val account = login.taskMemoryScope()
+        val policy = DeviceControls.read(this, account)
+        fun proceed(approved: Boolean) {
+            if (page != Page.HOME || accessDenied || signing || live || pendingStart ||
+                !login.signedIn || account != login.taskMemoryScope() ||
+                policy != DeviceControls.read(this, account)) return
+            startReviewedSession(ReviewedMemoryStart(memory, approved, account, policy, returnToCaller), textMode)
+        }
+        if (memory is MemoryStart.Original && !memory.canRequestDeviceControls()) return proceed(false)
+        when (policy) {
+            DeviceControls.NEVER -> proceed(false)
+            DeviceControls.ALWAYS -> proceed(true)
+            DeviceControls.ASK -> dialog = AlertDialog.Builder(this).setTitle(R.string.controls_once_title)
+                .setMessage(R.string.controls_once_help)
+                .setNegativeButton(R.string.controls_without) { _, _ -> proceed(false) }
+                .setPositiveButton(R.string.controls_once) { _, _ ->
+                    if (visible.value === this) proceed(true)
+                }
+                .setNeutralButton(android.R.string.cancel) { _, _ -> if (returnToCaller) finishTile() }
+                .setOnCancelListener { if (returnToCaller) finishTile() }
+                .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
+        }
+    }
+
+    private fun startReviewedSession(review: ReviewedMemoryStart, textMode: Boolean) {
         offerWidget = false
         message = ""
-        if (!login.signedIn) return show(Page.SIGN_IN)
-        pendingMemoryStart = memory?.let { ReviewedMemoryStart(it, deviceControls && it.canRequestDeviceControls()) }
+        pendingText = textMode
+        pendingMemoryStart = review
         pendingStart = true
         controlsWait.begin(SystemClock.uptimeMillis())
         refresh()
     }
 
     private fun requestVoicePermissions() {
+        if (pendingText) return share()
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
         else share()
@@ -982,25 +1163,52 @@ class MainActivity : ComponentActivity() {
         if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
         else {
             pendingStart = false
-            message = "Allow microphone access to start a voice session."
-            refresh()
+            val denial = "Allow microphone access to start a voice session."
+            if (isTileActivity) {
+                Toast.makeText(this, denial, Toast.LENGTH_LONG).show()
+                finishTile()
+            } else {
+                message = denial
+                refresh()
+            }
         }
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code, result, data)
-        if (code != SCREEN || !pendingStart) return
+        if (code != SCREEN) return
+        if (pendingStart) completeProjection(result, data)
+        if (isTileActivity) {
+            if (result == RESULT_OK && message.isNotEmpty()) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                message = ""
+            }
+            finishTile()
+        } else refresh()
+    }
+
+    private fun finishTile() {
+        // Let Android resume the task behind the shortcut without launching a third-party activity.
+        if (isTileActivity) finishAndRemoveTask()
+    }
+
+    private fun completeProjection(result: Int, data: Intent?) {
         val reviewed = pendingMemoryStart
         val selection = reviewed?.memory
+        val textMode = pendingText
         pendingStart = false
+        if (textMode && selection == null) return
         if (result == RESULT_OK && data != null && login.signedIn && !live) {
             if (!connected) message = getString(R.string.controls_timeout, getString(R.string.controls_name))
             else {
                 val launch = Intent(this, SkydiveForeground::class.java)
                     .putExtra("projection", data).putExtra("task", "")
-                fun attachReviewedControls() {
-                    if (reviewed?.deviceControls == true)
-                        launch.putExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, true)
+                    .putExtra(SkydiveForeground.EXTRA_TEXT_MODE, textMode)
+                if (reviewed != null) {
+                    if (reviewed.returnToCaller) launch.putExtra(SkydiveForeground.EXTRA_RETURN_TO_CALLER, true)
+                    launch.putExtra(DeviceControls.EXTRA_SCOPE, reviewed.account)
+                        .putExtra(DeviceControls.EXTRA_POLICY, reviewed.policy.name)
+                        .putExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, reviewed.deviceControls)
                 }
                 when (selection) {
                     null -> startForegroundService(launch)
@@ -1015,7 +1223,6 @@ class MainActivity : ComponentActivity() {
                         else {
                             launch.putExtra(SelectedMemoryBroker.EXTRA_REQUIRED, true)
                                 .putExtra(SelectedMemoryBroker.EXTRA_NONCE, nonce)
-                            attachReviewedControls()
                             launchMemorySession(launch) { SelectedMemoryBroker.discard(nonce) }
                         }
                     }
@@ -1028,14 +1235,12 @@ class MainActivity : ComponentActivity() {
                         else {
                             launch.putExtra(AutomaticMemoryBroker.EXTRA_REQUIRED, true)
                                 .putExtra(AutomaticMemoryBroker.EXTRA_NONCE, nonce)
-                            attachReviewedControls()
                             launchMemorySession(launch) { AutomaticMemoryBroker.discard(nonce) }
                         }
                     }
                     is MemoryStart.Original -> {
                         if (MemoryStart.original(this, selection.account) == selection) {
                             launch.putExtra(TaskMemoryAccess.EXTRA_REVIEWED_ORIGINAL, true)
-                            attachReviewedControls()
                             launchMemorySession(launch) {}
                         } else message = getString(R.string.memory_start_interrupted)
                     }
@@ -1046,7 +1251,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        refresh()
     }
 
     private fun launchMemorySession(intent: Intent, discard: () -> Unit) {
@@ -1058,13 +1262,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    // Only the private widget alias may request Start. Recents and ordinary launches just open the UI.
-    private fun isWidgetStart(source: Intent) = source.component?.className == "$packageName.WidgetStart" &&
-        source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+    // Only the private shortcut components may request Start.
+    private fun isShortcutStart(source: Intent): Boolean {
+        val shortcut = if (isTileActivity) TileStartActivity::class.java.name else "$packageName.WidgetStart"
+        return source.component?.className == shortcut &&
+            source.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+    }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        widgetStart = isWidgetStart(intent)
+        widgetStart = isShortcutStart(intent)
     }
 
     override fun onResume() {
@@ -1077,7 +1284,8 @@ class MainActivity : ComponentActivity() {
             if (page == Page.HOME && !live && !pendingStart) {
                 dialog?.dismiss()
                 memoryUi?.dismiss()
-                startShortcut()
+                val mode = shortcutMode(isTileActivity)
+                if (mode == ShortcutMode.ASK) askShortcutMode() else startShortcut(mode)
             }
         }
     }

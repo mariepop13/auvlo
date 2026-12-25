@@ -9,6 +9,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TaskMemorySessionTest {
+    @Test fun deniedSessionsCannotUnlockEvenWithReceiptOrLegacyApproval() {
+        for (memory in listOf(false, true)) {
+            val gate = TaskMemorySession(memory, controlsRequested = true, controlsAllowed = false)
+            assertFalse(gate.acknowledge(true))
+            assertFalse(gate.canUnlock)
+            assertFalse(gate.unlock())
+            for (action in listOf("click", "drag", "type_text", "press_key", "scroll"))
+                assertFalse(gate.mayDispatch(action))
+            assertTrue(gate.mayDispatch("skydive_label"))
+            assertTrue(gate.mayDispatch("skydive_ink"))
+        }
+    }
+
+    @Test fun controlsRequireCurrentAccountAndExplicitApproval() {
+        assertEquals(DeviceControls.ASK, DeviceControls.parse(null))
+        assertEquals(DeviceControls.ASK, DeviceControls.parse("unknown"))
+        for (mode in DeviceControls.entries) {
+            assertFalse(mode.permits(true, "old", "new"))
+            assertFalse(mode.permits(true, null, null))
+            assertFalse(mode.permits(false, "a", "a"))
+            assertEquals(mode != DeviceControls.NEVER, mode.permits(true, "a", "a"))
+        }
+    }
+
     private val text = "MEMORY_CARD_V1\nGoal: Plan a model train\nProgress: Chose the track\nNext: Compare layouts"
     @Test fun originalMemoryRequiresReviewAndAnEligibleVoiceStart() {
         assertTrue(TaskMemoryAccess.shouldReadOriginal(reviewed = true, voice = true,

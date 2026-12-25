@@ -50,7 +50,9 @@ internal class MemoryLibraryUi(
     private val activity: Activity,
     private val canUse: () -> Boolean,
     private val sessionActions: (addRow: (Int, () -> Unit) -> Unit, refresh: () -> Unit) -> Unit = { _, _ -> },
-    private val launch: (MemoryStart, Boolean) -> Unit,
+    private val textStart: ((MemoryStart) -> Unit)? = null,
+    private val allowDictation: (() -> Unit)? = null,
+    private val launch: (MemoryStart) -> Unit,
 ) {
     private val initialScope = ChatLogin(activity).taskMemoryScope()
     private fun store(): MultiNoteStore? {
@@ -277,6 +279,7 @@ internal class MemoryLibraryUi(
         when (choice) {
             is MemoryStart.Automatic -> {
                 if (context == null) preview.text(label(R.string.flow_empty))
+                if (!context?.tasks.isNullOrEmpty()) preview.text(label(R.string.continue_preview))
                 preview.text(label(if (choice.reviewed.manageTasks) R.string.flow_write
                     else R.string.flow_save), 14f, accent)
                 if (state != null) preview.text(label(manualSummary(state)))
@@ -290,31 +293,39 @@ internal class MemoryLibraryUi(
             }
         }
         preview.gap(16)
-        // This view belongs to the current review only. Rebuilding it drops the grant.
-        val deviceControls = if (choice.canRequestDeviceControls()) {
-            preview.check(R.string.flow_device_controls, false).apply {
-                filterTouchesWhenObscured = true
-            }.also {
-                preview.text(label(R.string.flow_device_controls_help))
-                preview.gap(8)
-            }
-        } else null
-        preview.addView(styledButton(label(if (choice is MemoryStart.Manual)
-            R.string.memory_context_start_selected else R.string.flow_start), true) {
+        val policy = if (choice is MemoryStart.Original && !choice.canRequestDeviceControls())
+            DeviceControls.NEVER else DeviceControls.read(activity, account)
+        preview.text(activity.getString(R.string.controls_summary, label(policy.label)), 15f, accent)
+        preview.gap(8)
+        fun startReviewed(start: (MemoryStart) -> Unit) {
             val current = store()
             if (current == null || !choice.current(activity, current)) {
                 Toast.makeText(activity, R.string.memory_context_expired, Toast.LENGTH_LONG).show()
                 startReview(MemoryStart.Suppress)
             } else {
-                val controlsAllowed = deviceControls?.isChecked == true
                 dismiss()
-                launch(choice, controlsAllowed)
+                start(choice)
             }
-        }.apply {
-            filterTouchesWhenObscured = true
-            background = tap(accent, 24)
-            setTextColor(page)
-        }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        fun startButton(id: Int, start: (MemoryStart) -> Unit) {
+            preview.addView(styledButton(label(id), true) { startReviewed(start) }.apply {
+                filterTouchesWhenObscured = true
+                background = tap(accent, 24)
+                setTextColor(page)
+            }, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        startButton(R.string.flow_start, launch)
+        if (textStart != null && (choice !is MemoryStart.Original || choice.card != null)) {
+            preview.gap(12)
+            preview.text(label(R.string.text_help))
+            if (choice is MemoryStart.Automatic) preview.text(label(R.string.draft_info))
+            preview.text(label(if (choice == MemoryStart.Suppress) R.string.text_no_memory else R.string.text_memory))
+            startButton(R.string.text_start, textStart)
+            if (allowDictation != null && activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                preview.button(R.string.text_allow_dictation) { allowDictation.invoke() }
+            }
+        }
         screen(R.string.flow_title, split(options, preview), if (choice is MemoryStart.Manual) Page.REVIEW else Page.START)
     }
 

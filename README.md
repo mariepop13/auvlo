@@ -20,11 +20,13 @@ Auvlo installs alongside Joyride and Memory Preview. Sign in again and review pe
 1. Open Auvlo and tap the bubble three times to meet Auvie.
 2. Sign in with ChatGPT. Choose **Enable app access** and select the accessibility service matching your build. On Samsung Galaxy, look under **Accessibility → Installed apps**.
 3. Return to Auvlo, tap **Start**, review what Auvie will receive and confirm the Android sharing prompt.
-4. Return to the app and tap **Stop** to end the session. Sessions end automatically after ten minutes.
+4. Return to the app and tap **Stop** to end the session. Settings → Session duration sets a local maximum of 10 (default), 20 or 30 minutes. Auvlo warns you one minute before the local cutoff. The 30-minute option is provisional and may change as service limits are confirmed. Skydive may end the session earlier. Auvlo never starts a replacement session automatically.
 
 **What you share.** During a session, the service receives your screen and microphone audio. Android Accessibility lets Auvlo read the focused window, tap, swipe and enter text. Muting the microphone leaves screen sharing and controls active. Avoid opening sensitive information during a session.
 
-**Shortcuts.** Use Settings or the overflow menu to add a Quick Settings tile or home screen widget, enable session notifications, or choose a discreet cursor. By default, both shortcuts start without memory and allow phone controls. To change both, go to **Settings → Quick access → Shortcut sessions**. With Automatic memory enabled, choose memory alone or memory with phone controls. Confirm once to share eligible recaps on future shortcut starts without seeing Start. Changing memory permissions returns these shortcuts to Start for review. The widget hides while a session is active. The tile and notification can stop an active session.
+**Shortcuts.** Under Settings → Quick access, choose Voice, Text or Ask every time for the Quick Settings tile. The widget starts voice. Shortcut memory is separate from Device controls, which defaults to Ask every time. Android permissions still apply. The Quick Settings tile dismisses its temporary screen after the sharing prompt without pressing Home. Full-screen sharing can expose the previous app immediately. If Android offers single-app sharing, the system controls which app appears and what is captured. Cancelling does not start a session.
+
+**Resuming work.** With Automatic memory, eligible open tasks may appear in the next recap. Explicit short research requests in English or French can create a local task after typed delivery. Voice and other requests depend on model annotations. Check Tasks for the saved entry. Ask to continue explicitly. With Automatic memory active, a short unsent text draft can be recovered locally for one hour after the session ends. Tap Auvie in your next automatic text session to restore or discard it. Drafts are excluded from recaps. Recovery is unavailable after revocation, for uncertain sends or if Android kills the app before it can save.
 
 ## Memory and tasks
 

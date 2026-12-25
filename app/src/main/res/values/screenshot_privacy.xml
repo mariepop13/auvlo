@@ -1,0 +1,8 @@
+<resources>
+    <string name="screenshot_privacy_title">Screenshot privacy</string>
+    <string name="screenshot_privacy_private_panels">Private panels only</string>
+    <string name="screenshot_privacy_always">Always protect</string>
+    <string name="screenshot_privacy_allow">Allow screenshots</string>
+    <string name="screenshot_privacy_scope">Controls capture of Auvie\'s floating interface. Android and other apps keep their own protections.</string>
+    <string name="screenshot_privacy_warning">Screenshots, screen recordings, and screen sharing may reveal Auvie\'s text, unsent drafts, and history. Android and other apps keep their own protections.</string>
+</resources>

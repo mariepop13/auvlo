@@ -1,0 +1,1 @@
+Text mode on develop 89c0740. Wire reviewed typed instructions and acknowledged follow-ups, a freely positioned compact editor, optional local dictation and ephemeral history. Keep voice and memory consent unchanged. Validate runtime, Android tests, lint and signed APK before Fold testing. No install or Git delivery.
