@@ -13,7 +13,7 @@ import org.junit.runner.RunWith
 @RunWith(AndroidJUnit4::class)
 class AuvieTaskManagementAndroidTest {
     @Test fun exactAuvieTaskUpdateAndArchiveRoundTripOnAndroid() {
-        val context = InstrumentationRegistry.getInstrumentation().context
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
         val directory = Files.createTempDirectory(context.cacheDir.toPath(), "auvie-task-management-fixture-")
         val account = "b".repeat(64)
         val space = MultiNoteStore.GENERAL

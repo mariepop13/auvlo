@@ -1,5 +1,6 @@
 package io.github.mariepop13.auvlo
 
+import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.ContextWrapper
@@ -30,6 +31,8 @@ import io.github.mariepop13.auvlo.art.GalaxyGuideView
 import io.github.mariepop13.auvlo.art.SetupView
 import io.github.mariepop13.auvlo.art.WelcomeView
 import io.github.mariepop13.auvlo.art.dp
+import io.github.mariepop13.auvlo.skydive.MemoryAvailability
+import io.github.mariepop13.auvlo.skydive.SkydiveForeground
 import io.github.mariepop13.auvlo.skydive.SkydiveWindows
 import java.util.Locale
 import org.junit.Assert.*
@@ -385,14 +388,27 @@ class SetupTest {
                     val list = WindowInspector.getGlobalWindowViews().asSequence()
                         .flatMap { it.descendants() }.filterIsInstance<ListView>().single { it.isShown }
                     val labels = (0 until list.count).map { (list.getItemAtPosition(it) as MenuItem).title }
-                    assertEquals(listOf("Add Widget to Home", "Add to Quick Settings", "Replay setup",
-                        "Switch account or workspace", "Sign out"), labels)
+                    val notifications = a.getSystemService(NotificationManager::class.java)
+                    val channel = notifications?.getNotificationChannel(SkydiveForeground.SESSION_NOTIFICATION_CHANNEL)
+                    val expected = buildList {
+                        if (!MemoryAvailability.supported(a)) add(R.string.discreet_cursor)
+                        if (notifications?.areNotificationsEnabled() != true ||
+                            channel?.importance == NotificationManager.IMPORTANCE_NONE) {
+                            add(R.string.enable_session_notifications)
+                        }
+                        add(R.string.add_widget)
+                        add(R.string.add_tile)
+                        add(R.string.replay_setup)
+                        add(R.string.switch_account)
+                        add(R.string.sign_out)
+                    }.map { a.getString(it) }
+                    assertEquals(expected, labels)
                     val anchor = a.controls().single { it.contentDescription == "More options" }
                     val buttonPosition = IntArray(2).also(anchor::getLocationOnScreen)
                     val menuPosition = IntArray(2).also(list::getLocationOnScreen)
                     val gap = menuPosition[1] - buttonPosition[1] - anchor.height
                     assertTrue("Gap below the options button was $gap px", gap in 0..a.dp(16))
-                    val replay = labels.indexOf("Replay setup")
+                    val replay = labels.indexOf(a.getString(R.string.replay_setup))
                     assertTrue(list.performItemClick(list.getChildAt(replay), replay, list.getItemIdAtPosition(replay)))
                     assertFalse("The popup should close immediately", list.isAttachedToWindow)
                 }
