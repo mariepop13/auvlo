@@ -495,6 +495,46 @@ test('interactive text ends each turn on stop and closes on hangup without audio
     assert.equal(p.sent.at(-1).type,'session.close');
 });
 
+test('one typed investigation can navigate three fresh screens without another turn', async () => {
+    const {p, calls, frame, command, results, reply} = embeddedRecovery(true);
+    await p.start();
+    await p.created();
+    const follow = p.native('typed-followup', 'Compare three fictional schedules, read only.');
+    const append = p.sent.at(-1);
+    assert.equal(append.type, 'input.text.append');
+    assertGuidedRequest(append.text, 'Compare three fictional schedules, read only.');
+    await p.receipt(append);
+    await follow;
+    assert.deepEqual(p.results, [true]);
+
+    const expected = [];
+    for (const [index, screen] of ['schedule-list', 'weekday-schedule', 'weekend-schedule'].entries()) {
+        const frameId = index + 1;
+        const window = index + 7;
+        await frame(frameId, window);
+        const aim = command(index * 2 + 1, screen + '-move', move, frameId);
+        await reply('skydive_cursor', true);
+        await aim;
+        const tap = command(index * 2 + 2, screen + '-click', click, frameId);
+        assert.equal((await reply('click', true)).input_window, window);
+        await tap;
+        expected.push(
+            {command_id:screen + '-move', status:'succeeded'},
+            {command_id:screen + '-click', status:'succeeded'},
+        );
+    }
+
+    assert.deepEqual(results(), expected);
+    assert.deepEqual(calls, []);
+    assert.deepEqual(p.sent.filter(event => event.type === 'input.text.append'), [append]);
+    await command(7, 'investigation-complete', {type:'computer.stop'}, 3);
+    assert.deepEqual(p.endings, []);
+    assert.deepEqual(p.sent.filter(event => event.type === 'input.text.append'), [append]);
+    await command(8, 'session-finished', {type:'computer.hangup'}, 3);
+    assert.deepEqual(p.endings, [false]);
+    assert.equal(p.sent.at(-1).type, 'session.close');
+});
+
 test('text can wait silently without memory and accept two turns without voice', async () => {
     const p = peer({textMode:true, enabled:true, callback:true, resolveSelection:()=>v2Value});
     await p.start(); await p.created();
@@ -504,7 +544,7 @@ test('text can wait silently without memory and accept two turns without voice',
     assert.deepEqual(p.sent,[]);
     for (const text of ['Open calendar','What app is this?']) {
         const turn = p.native('typed-followup',text);
-        assert.equal(p.sent.at(-1).text, text);
+        assertGuidedRequest(p.sent.at(-1).text, text);
         await p.receipt(p.sent.at(-1)); await turn;
     }
     assert.deepEqual(p.results,[true,true]);
@@ -524,9 +564,52 @@ for (const automatic of [false,true]) {
         await p.native('selected-memory',v2Nonce);
         const turn = p.native('typed-followup','List the tasks');
         assert.equal(p.sent.length,2);
-        assert.equal(p.sent[1].text, 'List the tasks');
+        assertGuidedRequest(p.sent[1].text, 'List the tasks');
         await p.receipt(p.sent[1]); await turn;
         assert.deepEqual(p.results,[[v2Nonce,true],true]);
         p.stop();
     });
 }
+
+for (const textMode of [true, false]) {
+    test('only automatic sessions request investigation checkpoints, text=' + textMode, async () => {
+        for (const automatic of [false, true]) {
+            const p = peer({textMode, selection:true, automatic, resolveSelection:()=>v2Value});
+            await p.start(true); await p.created();
+            const delivery = p.native('selected-memory',v2Nonce);
+            assert.equal(p.sent[0].text.includes('safe investigation'),automatic);
+            assert.equal(p.sent[0].text.includes('Wait for explicit confirmation to resume earlier interrupted tasks, not for ongoing authorized observation'),automatic);
+            await p.receipt(p.sent[0]); await delivery;
+            await p.event({type:'closed',reason:'server_closed'});
+            assert.equal(p.sent.length,1);
+            p.stop();
+        }
+    });
+}
+
+function assertGuidedRequest(actual, request) {
+    assert.match(actual, /active investigation.*plan privately.*this turn.*authorized read-only navigation/);
+    assert.match(actual, /Design test scenarios.*next experiment within scope.*fictional sandbox/);
+    assert.match(actual, /alternate paths.*cancel.*edge cases.*failures.*persistence.*inconsistencies/);
+    assert.match(actual, /fictional scenario explicitly authorized for this app and request.*No irreversible deletion.*Never auto-publish or spend/);
+    assert.match(actual, /QA summary.*untested cases and limits/);
+    assert.match(actual, /progress and observations.*facts from hypotheses.*Respect memory settings/);
+    assert.match(actual, /Do not ask what comes next.*Stop when done or blocked/);
+    assert.match(actual, /required consent.*sensitive actions and costs/);
+    assert.match(actual, /earlier interrupted work only on explicit user request/);
+    assert.deepEqual(actual.split('\nUser request:\n').slice(1), [request]);
+}
+
+test('guidance preserves the entire user input and never turns blanks into requests', async () => {
+    const p = peer({textMode:true});
+    await p.start(); await p.created();
+    await p.native('typed-followup','   ');
+    await p.native('typed-followup','a'.repeat(8193));
+    assert.equal(p.sent.length,0);
+    const text = 'a'.repeat(8192);
+    const turn = p.native('typed-followup',text);
+    assert.equal(p.sent[0].text,text);
+    await p.receipt(p.sent[0]); await turn;
+    assert.deepEqual(p.results,[false,false,true]);
+    p.stop();
+});

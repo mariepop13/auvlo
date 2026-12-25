@@ -279,6 +279,7 @@ internal class MemoryLibraryUi(
         when (choice) {
             is MemoryStart.Automatic -> {
                 if (context == null) preview.text(label(R.string.flow_empty))
+                if (!context?.tasks.isNullOrEmpty()) preview.text(label(R.string.continue_preview))
                 preview.text(label(if (choice.reviewed.manageTasks) R.string.flow_write
                     else R.string.flow_save), 14f, accent)
                 if (state != null) preview.text(label(manualSummary(state)))
@@ -317,6 +318,7 @@ internal class MemoryLibraryUi(
         if (textStart != null && (choice !is MemoryStart.Original || choice.card != null)) {
             preview.gap(12)
             preview.text(label(R.string.text_help))
+            if (choice is MemoryStart.Automatic) preview.text(label(R.string.draft_info))
             preview.text(label(if (choice == MemoryStart.Suppress) R.string.text_no_memory else R.string.text_memory))
             startButton(R.string.text_start, textStart)
             if (allowDictation != null && activity.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)

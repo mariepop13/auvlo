@@ -57,7 +57,32 @@ class SkydiveForeground : android.app.Service() {
 
     internal fun onTypedReceipt(received: Boolean) {
         if (active !== this) return
+        val message = textOverlay?.pendingMessage()
         textOverlay?.receipt(received)
+        if (received && message != null && automaticCapture?.mayResume == true) {
+            investigationMarker(message)?.let { captureAutomaticAnnotation(it, generation) }
+        }
+    }
+
+    private fun recoverDraft(consume: Boolean): String? {
+        val capture = automaticCapture?.takeIf { it.mayResume } ?: return null
+        if (active !== this || !sessionReady || !textMode) return null
+        val scope = capture.request.scope
+        var draft: String? = null
+        MultiNoteStore.withAuthorizedProbe(this, scope.account, scope.space) { store ->
+            draft = store.recoverDraft(capture.version, System.currentTimeMillis(), consume)
+            true
+        }
+        return draft
+    }
+
+    private fun preserveDraft() {
+        val capture = automaticCapture?.takeIf { it.mayResume } ?: return
+        val text = textOverlay?.unsentDraft()?.takeIf { it.isNotBlank() } ?: return
+        val scope = capture.request.scope
+        MultiNoteStore.withAuthorizedProbe(this, scope.account, scope.space) { store ->
+            store.keepDraft(capture.version, text, System.currentTimeMillis())
+        }
     }
 
     private fun showTextControls() {
@@ -74,7 +99,7 @@ class SkydiveForeground : android.app.Service() {
             active === this && sessionReady && screenAvailable() &&
                 !selectedMemoryPending && !memoryProbePending &&
                 peer?.sendTyped(text) == true
-        }, stop = { end() })
+        }, recover = ::recoverDraft, stop = { end() })
         textOverlay = overlay
         try {
             overlay.show(initialText)
@@ -159,6 +184,14 @@ class SkydiveForeground : android.app.Service() {
             (selectedMemory?.nonce != nonce && automaticMemory?.nonce != nonce)) return
         selectedMemoryPending = false
         automaticCapture?.acknowledge(received)
+        if (received && automaticMemoryRequired) {
+            val suggestion = when {
+                textMode && recoverDraft(false) != null -> R.string.draft_available
+                !automaticCapture?.request?.reviewed?.context?.tasks.isNullOrEmpty() -> R.string.continue_task
+                else -> null
+            }
+            if (suggestion != null) Toast.makeText(this, suggestion, Toast.LENGTH_LONG).show()
+        }
         if (taskMemorySession.acknowledge(received)) unlockTaskControls()
         // Automatic readiness is routine; a valid receipt still gates memory and controls.
         if (showMemoryStartupReceipt(automaticMemoryRequired, received)) {
@@ -578,6 +611,7 @@ class SkydiveForeground : android.app.Service() {
 
     fun end(reason: String? = null, timedOut: Boolean = false, accessDenied: Boolean = false) {
         if (active !== this) return
+        if (!accessDenied && sessionReady && textMode) preserveDraft()
         automaticCapture?.close()
         automaticCapture = null
         automaticMemory?.close()

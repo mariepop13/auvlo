@@ -55,6 +55,7 @@ internal class TextOverlay(
     private val block: (Boolean) -> Unit,
     private val listening: (Boolean) -> Unit,
     private val submit: (String) -> Boolean,
+    private val recover: (Boolean) -> String?,
     private val stop: () -> Unit,
 ) : AutoCloseable {
     private val wm = ax.getSystemService(WindowManager::class.java)!!
@@ -170,6 +171,8 @@ internal class TextOverlay(
         if (!closed && text.isNotBlank()) remember(R.string.app_name, text.take(8192))
     }
     private var uncertain = false
+    fun unsentDraft() = if (pending == null && !uncertain) editor.draft() else null
+    fun pendingMessage() = pending
 
     fun receipt(ok: Boolean) {
         val message = pending ?: return
@@ -202,6 +205,7 @@ internal class TextOverlay(
             when {
                 panel != null -> collapse()
                 pending != null -> toast(R.string.text_pending)
+                editor.draft().isEmpty() && recover(false) != null -> open(recoveryView())
                 else -> open(editor)
             }
         }
@@ -246,6 +250,27 @@ internal class TextOverlay(
         }
         wm.addView(ray, rayParams)
         layout()
+    }
+
+    private fun recoveryView(): View = LinearLayout(ax).apply {
+        orientation = LinearLayout.VERTICAL
+        gravity = Gravity.CENTER
+        background = rounded(ax.px(18))
+        fun choice(title: Int, restore: Boolean) {
+            addView(Button(ax).apply {
+                setText(title)
+                isAllCaps = false
+                filterTouchesWhenObscured = true
+                setOnClickListener {
+                    val text = recover(true)
+                    collapse()
+                    if (restore && text != null) editor.restoreDraft(text)
+                    open(editor)
+                }
+            }, LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT))
+        }
+        choice(R.string.draft_restore, true)
+        choice(R.string.draft_discard, false)
     }
 
     private fun historyView(): View = LinearLayout(ax).apply {
