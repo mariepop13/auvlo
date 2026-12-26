@@ -53,7 +53,14 @@ Use JDK 21, Android SDK 37, Build Tools 37.0.0 or 36.0.0, and Node 24+. Set `JAV
 | Auvlo Memory Preview | `:app:assembleMemoryPreview` | `io.github.mariepop13.auvlo.memorypreview` |
 | Auvlo | `:app:assembleRelease` | `io.github.mariepop13.auvlo` |
 
-Run `./gradlew` with the task you want and find the APK under `app/build/outputs/apk/`. Auvlo and Memory Preview offer the optional library. Developer samples are exclusive to Memory Preview. Each application ID has separate storage. Updating an existing install requires the matching ID and signing certificate. Android installs these variants alongside existing installations with different IDs. They start with their own storage and require sign-in and permissions.
+Run `./gradlew` with the task you want and find the APK under `app/build/outputs/apk/`. Auvlo and Memory Preview offer the optional library. Developer samples are exclusive to Memory Preview. Each application ID has separate storage. Updating an existing install requires the matching ID and signing certificate. Android installs these variants alongside existing installations with different IDs. Online sessions require sign-in and the relevant system permissions.
+
+Build Auvlo Dev on Linux or WSL with Android NDK 28.2.13676358 and the
+verified LiteRT-LM C archive. The [local image build guide](plans/feature-local-image-reading.md)
+describes how to provide the archive and verify the native runtime. On 64-bit
+Auvlo Dev, **Read a photo locally** is available before sign-in. Import the
+supported Gemma model separately. Android may use the network to retrieve a
+photo you choose from an online photo provider. Inference runs on the device.
 
 ```sh
 ./gradlew testDebugUnitTest lintRelease
