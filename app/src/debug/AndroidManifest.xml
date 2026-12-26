@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application android:icon="@mipmap/ic_launcher_dev" android:roundIcon="@mipmap/ic_launcher_dev"
+        tools:replace="android:icon,android:roundIcon">
+        <activity android:name=".localimage.LocalImageActivity" android:exported="false"/>
+        <service android:name=".localimage.LocalImageService" android:exported="false"
+            android:isolatedProcess="true" android:process=":localImage"/>
+    </application>
+</manifest>

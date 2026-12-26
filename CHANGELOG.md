@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Preview on-device photo status reading in 64-bit Auvlo Dev. Import Gemma 4 E2B, choose one photo, and review the result before confirming it.
+- Recognize Auvlo Dev Local by its DEV launcher badge.
+
 ## 1.0.0
 
 - Meet Auvie on a home screen that adapts to folded and unfolded displays.

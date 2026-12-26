@@ -1,5 +1,6 @@
 package io.github.mariepop13.auvlo
 
+import android.Manifest
 import android.app.NotificationManager
 import android.appwidget.AppWidgetManager
 import android.content.Context
@@ -13,6 +14,7 @@ import android.service.quicksettings.TileService
 import android.text.Spanned
 import android.text.method.LinkMovementMethod
 import android.text.style.CharacterStyle
+import android.util.Base64
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
@@ -34,9 +36,13 @@ import io.github.mariepop13.auvlo.art.dp
 import io.github.mariepop13.auvlo.skydive.MemoryAvailability
 import io.github.mariepop13.auvlo.skydive.SkydiveForeground
 import io.github.mariepop13.auvlo.skydive.SkydiveWindows
+import java.security.Key
 import java.util.Locale
+import javax.crypto.Cipher
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 
 class SetupTest {
@@ -44,16 +50,27 @@ class SetupTest {
     private val setup = context.getSharedPreferences("setup", Context.MODE_PRIVATE)
     private val account = context.getSharedPreferences("account", Context.MODE_PRIVATE)
 
-    // Simulate only the presence of an account. No browser, network, access grant or projection.
-    private fun withSetup(welcomed: Boolean, signedIn: Boolean, finished: Boolean = false, body: () -> Unit) {
+    // A scoped fixture uses an invented workspace. Neither fixture signs in or contacts a provider.
+    private fun withSetup(
+        welcomed: Boolean,
+        signedIn: Boolean,
+        finished: Boolean = false,
+        scoped: Boolean = false,
+        body: () -> Unit,
+    ) {
         assumeFalse(account.contains("session"))
         val saved = setup.all
+        val fixture = if (signedIn) {
+            if (scoped) offlineScopedSession() else "test-only"
+        } else null
         try {
             setup.edit().putBoolean("welcomed", welcomed).putBoolean("finished", finished).commit()
-            if (signedIn) account.edit().putString("session", "test-only").commit()
+            if (fixture != null) account.edit().putString("session", fixture).commit()
             body()
         } finally {
-            if (account.getString("session", null) == "test-only") account.edit().remove("session").commit()
+            if (fixture != null && account.getString("session", null) == fixture) {
+                account.edit().remove("session").commit()
+            }
             val editor = setup.edit()
             for (key in listOf("welcomed", "finished", "widget_offer")) {
                 editor.remove(key)
@@ -61,6 +78,15 @@ class SetupTest {
             }
             editor.commit()
         }
+    }
+
+    private fun offlineScopedSession(): String {
+        val keyMethod = ChatLogin::class.java.getDeclaredMethod("key").apply { isAccessible = true }
+        val key = keyMethod.invoke(ChatLogin(context)) as Key
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key) }
+        val auth = JSONObject().put("access_token", "instrumentation-only")
+            .put("account_id", "auvlo-navigation-test").put("expires", Long.MAX_VALUE)
+        return Base64.encodeToString(cipher.iv + cipher.doFinal(auth.toString().toByteArray()), Base64.NO_WRAP)
     }
 
     private fun View.descendants(): Sequence<View> = sequence {
@@ -313,7 +339,15 @@ class SetupTest {
             scenario.awaitText("Sign in with ChatGPT")
             scenario.onActivity { a ->
                 val signIn = a.controls().filterIsInstance<SetupView>().single()
-                assertEquals(1, signIn.descendants().filterIsInstance<Button>().count { it.isShown })
+                val buttons = signIn.descendants().filterIsInstance<Button>()
+                    .filter { it.isShown }.map { it.text.toString() }.toList()
+                val expected = buildList {
+                    add("Sign in with ChatGPT")
+                    if (MemoryAvailability.devBuild(a) && android.os.Process.is64Bit()) {
+                        add(a.getString(R.string.local_image_title))
+                    }
+                }
+                assertEquals(expected, buttons)
                 a.controls().single { it.contentDescription == "Back" }.performClick()
                 assertTrue(a.button("Next").isShown)
             }
@@ -366,7 +400,7 @@ class SetupTest {
                 assertTrue(a.controls().none { it is EditText })
                 val start = a.button("Start")
                 assertEquals("Start Auvlo", start.contentDescription)
-                assertTrue(start.isLongClickable)
+                assertEquals(!MemoryAvailability.supported(a), start.isLongClickable)
                 start.performClick()
                 assertTrue(a.button("Enable app access").isEnabled)
                 a.button("Skip for now").performClick()
@@ -375,7 +409,8 @@ class SetupTest {
         }
     }
 
-    @Test fun bothShortcutsOpenTheSameMenuBelowMoreOptions() = withSetup(true, true, true) {
+    @Test fun legacyHomeShortcutsOpenTheSameMenuBelowMoreOptions() = withSetup(true, true, true) {
+        assumeFalse(MemoryAvailability.supported(context))
         for (longPress in listOf(false, true)) {
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 scenario.onActivity { a ->
@@ -416,6 +451,78 @@ class SetupTest {
             }
         }
     }
+
+    @Test fun devHomeReachesLibrarySettingsAndTextWithoutGrantingPermissions() =
+        withSetup(true, true, true, scoped = true) {
+            assumeTrue(MemoryAvailability.devBuild(context))
+            assumeFalse(SkydiveWindows.instance != null)
+            val instrument = InstrumentationRegistry.getInstrumentation()
+            val login = ChatLogin(context)
+            val scope = checkNotNull(login.taskMemoryScope())
+            val deniedMicrophone = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_DENIED
+            assertEquals(DeviceControls.ASK, DeviceControls.read(context, scope))
+
+            ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+                fun shown(): Sequence<View> = WindowInspector.getGlobalWindowViews().asReversed()
+                    .asSequence().flatMap { it.descendants() }.filter { it.isShown }
+
+                fun click(label: Int, description: Boolean = false) {
+                    scenario.onActivity { a ->
+                        val words = a.getString(label)
+                        val control = shown().firstOrNull {
+                            if (description) it.contentDescription == words && it.isClickable
+                            else it is TextView && it.text == words && it.isClickable
+                        }
+                        assertNotNull("Missing clickable control: $words", control)
+                        assertTrue(control!!.performClick())
+                    }
+                    instrument.waitForIdleSync()
+                }
+
+                fun see(vararg labels: Int) {
+                    scenario.onActivity { a ->
+                        val texts = shown().filterIsInstance<TextView>().map { it.text.toString() }.toList()
+                        for (label in labels) {
+                            val words = a.getString(label)
+                            assertTrue("Missing visible label: $words", words in texts)
+                        }
+                    }
+                }
+
+                click(R.string.memory_library_title, description = true)
+                see(R.string.memory_library_title, R.string.library_setup_hint)
+                click(R.string.memory_nav_home, description = true)
+                click(R.string.memory_nav_settings, description = true)
+                see(R.string.memory_nav_settings, R.string.controls_title, R.string.enter_to_send,
+                    R.string.duration_title, R.string.screenshot_privacy_title, R.string.replay_setup)
+                if (android.os.Process.is64Bit()) see(R.string.local_image_title)
+                click(R.string.memory_nav_quick_access)
+                see(R.string.shortcut_mode, R.string.shortcut_title, R.string.memory_nav_add_widget,
+                    R.string.memory_nav_add_tile)
+                click(R.string.controls_title)
+                see(R.string.controls_ask, R.string.controls_always, R.string.controls_never)
+                click(android.R.string.cancel)
+                click(R.string.memory_nav_home, description = true)
+                click(R.string.start_voice, description = true)
+                see(R.string.flow_title, R.string.flow_start, R.string.text_start)
+                if (deniedMicrophone) {
+                    see(R.string.text_allow_dictation)
+                    if (InstrumentationRegistry.getArguments().getString("microphoneDeniedBySystem") == "true") {
+                        // The emulator harness keeps RECORD_AUDIO denied with the user-fixed flag.
+                        click(R.string.text_allow_dictation)
+                    }
+                    assertEquals(PackageManager.PERMISSION_DENIED,
+                        context.checkSelfPermission(Manifest.permission.RECORD_AUDIO))
+                    see(R.string.text_start)
+                }
+                click(R.string.text_start)
+                see(R.string.controls_once_title, R.string.controls_without, R.string.controls_once)
+                click(android.R.string.cancel)
+                assertEquals(DeviceControls.ASK, DeviceControls.read(context, scope))
+                assertFalse(SkydiveForeground.active != null)
+            }
+        }
 
     @Test fun setupInstructionsResolveTheInstalledAppAndControlsLabels() {
         val appName = context.getString(R.string.app_name)

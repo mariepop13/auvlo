@@ -1,0 +1,6 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <inset android:drawable="@drawable/auvlo_manta" android:inset="22%"/>
+    </item>
+    <item android:drawable="@drawable/ic_launcher_dev_badge"/>
+</layer-list>
