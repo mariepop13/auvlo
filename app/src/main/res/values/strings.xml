@@ -86,4 +86,5 @@
     <string name="auvlo_name" translatable="false">Auvlo</string>
     <string name="open_intro">Tap the bubble 3 times</string>
     <string name="app_info_hint">Touch and hold %1$s, then tap App info.</string>
+    <string name="local_image_title">Read a photo locally</string>
 </resources>

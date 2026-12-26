@@ -169,7 +169,8 @@ open class MainActivity : ComponentActivity() {
                 setup.edit().putBoolean("welcomed", true).apply()
                 show(Page.SIGN_IN)
             }
-            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn) {}
+            Page.SIGN_IN -> SetupView(this, false, ::goBack, ::signIn, {},
+                localImage = if (localImageEnabled()) ::openLocalImage else null)
             Page.ACCESS -> SetupView(this, true, ::goBack, ::enableAccess, ::skip)
             Page.HOME -> HomeView(this, {
                 if (live) SkydiveForeground.active?.end() else startVoiceFromHome()
@@ -543,6 +544,13 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun localImageEnabled() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
+        packageName.endsWith(".debug") && android.os.Process.is64Bit()
+
+    private fun openLocalImage() {
+        startActivity(Intent().setClassName(this, "io.github.mariepop13.auvlo.localimage.LocalImageActivity"))
+    }
+
     private fun options(anchor: View) {
         if (pendingStart || signing || popup != null) return
         val options = PopupMenu(this, anchor, Gravity.END, 0, R.style.InstantPopupMenu)
@@ -570,6 +578,10 @@ open class MainActivity : ComponentActivity() {
             options.setOnDismissListener { popup = null }
             popup = options
             return options.show()
+        }
+        if (localImageEnabled()) options.menu.add(R.string.local_image_title).setOnMenuItemClickListener {
+            openLocalImage()
+            true
         }
         addTaskMemoryOptions(options, null)
         if (!MemoryAvailability.supported(this)) options.menu.add(R.string.discreet_cursor).apply {
