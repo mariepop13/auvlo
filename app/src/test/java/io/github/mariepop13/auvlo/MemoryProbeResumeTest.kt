@@ -43,14 +43,16 @@ class MemoryProbeResumeTest {
         assertFalse(MemoryProbeResume.eligible("inc.fun.joyride.memorypreview", true))
     }
 
-    @Test fun productionReleaseAndExactDebugPreviewSupportMemory() {
+    @Test fun productionReleaseAndExactDebugVariantsSupportMemory() {
         val production = "io.github.mariepop13.auvlo"
         val preview = "$production.memorypreview"
         assertTrue(MemoryAvailability.supported(production, false))
         assertTrue(MemoryAvailability.supported(preview, true))
         assertFalse(MemoryAvailability.supported(production, true))
         assertFalse(MemoryAvailability.supported(preview, false))
-        assertFalse(MemoryAvailability.supported("$production.debug", true))
+        assertTrue(MemoryAvailability.supported("$production.debug", true))
+        assertFalse(MemoryAvailability.supported("$production.debug", false))
+        assertFalse(MemoryAvailability.supported("other.auvlo.debug", true))
         assertFalse(MemoryAvailability.supported("inc.fun.joyride.memorypreview", true))
 
         assertFalse(MemoryProbeResume.eligible(production, false))

@@ -544,11 +544,15 @@ open class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun localImageEnabled() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 &&
-        packageName.endsWith(".debug") && android.os.Process.is64Bit()
+    private fun localImageEnabled() = MemoryAvailability.devBuild(this) && android.os.Process.is64Bit()
 
     private fun openLocalImage() {
         startActivity(Intent().setClassName(this, "io.github.mariepop13.auvlo.localimage.LocalImageActivity"))
+    }
+
+    private fun replaySetup() {
+        unwrapped = false
+        show(Page.WELCOME)
     }
 
     private fun options(anchor: View) {
@@ -609,8 +613,7 @@ open class MainActivity : ComponentActivity() {
         }
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) {
             options.menu.add(R.string.replay_setup).setOnMenuItemClickListener {
-                unwrapped = false
-                show(Page.WELCOME)
+                replaySetup()
                 true
             }
         }
@@ -815,10 +818,7 @@ open class MainActivity : ComponentActivity() {
                 }
             }
             caption(R.string.memory_nav_setup)
-            row(R.string.replay_setup, R.drawable.ic_preview_settings_replay, navigates = true) {
-                unwrapped = false
-                show(Page.WELCOME)
-            }
+            row(R.string.replay_setup, R.drawable.ic_preview_settings_replay, navigates = true, action = ::replaySetup)
         } else {
             caption(R.string.memory_nav_session)
             fun addToggle(title: Int, icon: Int, key: String, default: Boolean) {
@@ -901,6 +901,15 @@ open class MainActivity : ComponentActivity() {
                 row(R.string.memory_nav_developer, R.drawable.ic_preview_settings_developer, navigates = true) {
                     show(Page.DEVELOPER_OPTIONS)
                 }
+            }
+            if (MemoryAvailability.devBuild(this@MainActivity)) {
+                caption(R.string.memory_nav_advanced)
+                if (localImageEnabled()) {
+                    row(R.string.local_image_title, R.drawable.ic_memory_settings, navigates = true,
+                        action = ::openLocalImage)
+                }
+                row(R.string.replay_setup, R.drawable.ic_preview_settings_replay, navigates = true,
+                    action = ::replaySetup)
             }
             caption(R.string.memory_nav_sign_out_category)
             row(R.string.sign_out, R.drawable.ic_preview_settings_exit, destructive = true) {
