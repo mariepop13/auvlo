@@ -60,6 +60,8 @@
     <string name="start_voice">Start Auvlo</string>
     <string name="stop_session">Stop Auvlo</string>
     <string name="session_active">Auvlo is active</string>
+    <string name="new_session_started">New Auvlo session started.</string>
+    <string name="session_start_again">Session start expired or was interrupted. Tap Start to try again.</string>
     <string name="sign_in_channel">Sign-in</string>
     <string name="signing_in">Signing in to ChatGPT…</string>
     <string name="return_to_finish">Return to Auvlo to finish signing in. You can close this tab.</string>

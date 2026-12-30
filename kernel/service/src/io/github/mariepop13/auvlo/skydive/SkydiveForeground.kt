@@ -19,6 +19,8 @@ import io.github.mariepop13.auvlo.DeviceControls
 import io.github.mariepop13.auvlo.ChatLogin
 import io.github.mariepop13.auvlo.R
 import io.github.mariepop13.auvlo.StartWidget
+import io.github.mariepop13.auvlo.SessionStartRequests
+import io.github.mariepop13.auvlo.sessionStartRequests
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
@@ -37,6 +39,7 @@ class SkydiveForeground : android.app.Service() {
             ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_DENSITY
     }
     private val main = Handler(Looper.getMainLooper())
+    private var startRequestId: String? = null
     private val timing by lazy { JSONObject(assets.open("skydive/timing.json").bufferedReader()
         .use { it.readText() }) }
     private val transport get() = timing.getJSONObject("transport")
@@ -286,7 +289,24 @@ class SkydiveForeground : android.app.Service() {
         val projection = intent?.getParcelableExtra("projection", Intent::class.java)
         val task = intent?.getStringExtra("task")
         val access = SkydiveWindows.instance
-        if (access == null || task == null || projection == null) { stopSelf(); return START_NOT_STICKY }
+        val id = intent?.getStringExtra(SessionStartRequests.EXTRA_REQUEST)
+        val login = ChatLogin(this)
+        val account = login.taskMemoryScope()
+        if (access == null || task == null || projection == null || !login.signedIn ||
+            account != intent.getStringExtra(DeviceControls.EXTRA_SCOPE)) {
+            sessionStartRequests.cancel(id)
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        val request = sessionStartRequests.claim(id)
+        if (request == null) {
+            stopSelfResult(startId)
+            return START_NOT_STICKY
+        }
+        startRequestId = request.id
+        if (MemoryAvailability.devBuild(this)) {
+            Log.i("Auvlo", "Accepted a new session from " + request.source.name)
+        }
         textMode = task.isEmpty() && intent.getBooleanExtra(EXTRA_TEXT_MODE, false)
         navigation = SessionNavigation.resolve(task, intent.getBooleanExtra(EXTRA_RETURN_TO_CALLER, false))
         initialText = task
@@ -318,7 +338,6 @@ class SkydiveForeground : android.app.Service() {
         val cardState = taskMemoryHandle?.store?.state()
         taskMemoryConfigured = selectedMemoryRequired || automaticMemoryRequired || suppressMemory || cardState != null
         taskMemorySessionEnabled = !suppressMemory && !automaticMemoryRequired && cardState?.mode == TaskCardMode.ENABLED
-        val account = ChatLogin(this).taskMemoryScope()
         val policy = DeviceControls.read(this, account)
         val allowed = policy.name == intent.getStringExtra(DeviceControls.EXTRA_POLICY) &&
             policy.permits(intent.getBooleanExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, false),
@@ -379,6 +398,7 @@ class SkydiveForeground : android.app.Service() {
         if (active !== this) return
         main.removeCallbacks(deadline)
         controls?.connected(voice)
+        if (!sessionReady) Toast.makeText(this, R.string.new_session_started, Toast.LENGTH_SHORT).show()
         sessionReady = true
         if (!voice) {
             showTextControls()
@@ -741,6 +761,16 @@ class SkydiveForeground : android.app.Service() {
         Log.i("Auvlo", "$message · $count usable frames · peak $peak in one second")
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        sessionStartRequests.finish(startRequestId)
+        startRequestId = null
     }
-    override fun onDestroy() { end(); super.onDestroy() }
+
+    override fun onDestroy() {
+        try {
+            end()
+        } finally {
+            sessionStartRequests.finish(startRequestId)
+            super.onDestroy()
+        }
+    }
 }
