@@ -35,19 +35,30 @@ internal object SkydiveEditor {
         return existing.isNotEmpty() && start == 0 && end == existing.length
     }
 
-    internal fun insertionText(hasSelection: Boolean, nextCharacter: Char?, text: String): String {
-        if (hasSelection || text.isEmpty() || text.last() != ' ' || '\n' in text || '\r' in text)
+    internal data class ImeSurrounding(
+        val text: CharSequence,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val documentOffset: Int,
+    )
+
+    internal fun insertionText(surrounding: ImeSurrounding?, text: String): String {
+        if (surrounding == null || text.isEmpty() || text.last() != ' ' ||
+            '\n' in text || '\r' in text) return text
+        val start = surrounding.selectionStart
+        val end = surrounding.selectionEnd
+        if (start !in 0..surrounding.text.length || end !in 0..surrounding.text.length || start != end)
             return text
-        return if (nextCharacter == ' ') text.dropLast(1) else text
+        return if (surrounding.text.getOrNull(end) == ' ') text.dropLast(1) else text
     }
 
-    private fun insertionText(connection: android.accessibilityservice.InputMethod.AccessibilityInputConnection,
-                              text: String): String {
+    private fun insertionText(
+        connection: android.accessibilityservice.InputMethod.AccessibilityInputConnection,
+        text: String,
+    ): String {
         val surrounding = connection.getSurroundingText(0, 1, 0) ?: return text
-        val selected = surrounding.selectionStart != surrounding.selectionEnd
-        val cursor = surrounding.selectionStart - surrounding.offset
-        val next = if (!selected) surrounding.text.getOrNull(cursor) else null
-        return insertionText(selected, next, text)
+        return insertionText(ImeSurrounding(surrounding.text, surrounding.selectionStart,
+            surrounding.selectionEnd, surrounding.offset), text)
     }
 
     fun apply(ax: SkydiveWindows, target: SkydiveWindows.Target, params: JSONObject, text: String?): Boolean {
@@ -86,7 +97,7 @@ internal object SkydiveEditor {
             // Editors without an IME can still implement ACTION_SET_TEXT. Never
             // replace unknown or truncated content when selection isn't available.
             if (start < 0 || end > existing.length || (node.text == null && end != 0)) return false
-            val result = existing.replaceRange(start, end, insertionText(start != end, existing.getOrNull(end), text))
+            val result = existing.replaceRange(start, end, insertionText(ImeSurrounding(existing, start, end, 0), text))
             val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result)
             })
