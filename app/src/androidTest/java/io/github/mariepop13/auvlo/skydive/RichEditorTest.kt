@@ -164,6 +164,21 @@ class RichEditorTest {
                 val node = host.getChild(0)
                 node?.refresh() == true && node.text?.toString() == sample
             }
+            lateinit var secondTarget: SkydiveWindows.Target
+            driver.runOnMainSync {
+                val editor = checkNotNull(ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT))
+                check(editor.refresh())
+                val connection = checkNotNull(ax.inputMethod?.currentInputConnection)
+                connection.commitText("Le galet mauve  est sur la plage.", 1, null)
+                connection.setSelection(14, 14)
+                secondTarget = checkNotNull(ax.target())
+                check(secondTarget.editor == null)
+                assertTrue(SkydiveEditor.apply(ax, secondTarget, JSONObject(), "nouveau "))
+            }
+            awaitField(RichEditorActivity.BODY, "one existing space remains at a double-space junction") { host ->
+                val node = host.getChild(0)
+                node?.refresh() == true && node.text?.toString() == "Le galet mauve nouveau est sur la plage."
+            }
             shell("input keyevent TAB")
             awaitField(RichEditorActivity.NEXT, "next field in the same window") {
                 it.isEditable && it.isFocused && it.hintText == "Next field"

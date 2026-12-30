@@ -21,6 +21,20 @@ class EditorBindingTest {
     private fun target(field: EditNode?, session: SkydiveWindows.Binding?, current: VirtualEditor? = null) =
         treeTarget(7, binding.app, 4, field, session) { current }
 
+    @Test fun insertionRemovesOneModelSpaceOnlyWhenTheImeReportsAnExistingSpace() {
+        assertEquals("mauve", SkydiveEditor.insertionText(false, ' ', "mauve "))
+        assertEquals("deux mots", SkydiveEditor.insertionText(false, ' ', "deux mots "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(false, 'x', "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(false, '.', "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(false, '\n', "mauve "))
+        assertEquals(" mauve", SkydiveEditor.insertionText(false, ' ', " mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(false, null, "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(true, ' ', "mauve "))
+        assertEquals("ligne\nsuivante ", SkydiveEditor.insertionText(false, ' ', "ligne\nsuivante "))
+        assertEquals("ligne\r\nsuivante ", SkydiveEditor.insertionText(false, ' ', "ligne\r\nsuivante "))
+        assertEquals("termine", SkydiveEditor.insertionText(false, ' ', "termine"))
+    }
+
     @Test fun onlyTheBoundWindowAndAppCanUseTheConnection() {
         assertTrue(binding.matches(7, "example.mail", email))
         assertFalse(binding.matches(8, "example.mail", email))
