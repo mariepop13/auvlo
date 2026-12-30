@@ -29,38 +29,40 @@ internal object SkydiveEditor {
         }
     }
 
+    fun canReplace(params: JSONObject, existing: String, start: Int, end: Int): Boolean {
+        if (!params.optBoolean("require_selection")) return true
+        if (params.optBoolean("after_delete")) return existing.isEmpty()
+        return existing.isNotEmpty() && start == 0 && end == existing.length
+    }
+
     fun apply(ax: SkydiveWindows, target: SkydiveWindows.Target, params: JSONObject, text: String?): Boolean {
         if (text != null && (text.isEmpty() || text.length > 8192)) return false
-        // dispatch() just rechecked the window and binding against the picture.
-        // A keyboard-only editor can accept text and explicit field navigation.
-        // There is no node to verify a selection or infer the destination of a tap.
+        // A bound connection without a focused editor can only accept text and
+        // explicit field navigation. Never edit the unfocused child directly.
         if (target.input != null) {
-            if (params.optBoolean("require_selection")) return false
+            if (params.optBoolean("require_selection") || ax.target() != target) return false
             val ime = ax.inputMethod ?: return false
+            val info = ime.currentInputEditorInfo ?: return false
+            if (!ime.currentInputStarted || info.packageName != target.app ||
+                !target.input.matches(target.id, info.packageName, info.inputType)) return false
             val connection = ime.currentInputConnection ?: return false
             if (text != null) connection.commitText(text, 1, null)
             else {
-                val info = ime.currentInputEditorInfo ?: return false
                 val action = navigation(params.getString("key"), info.imeOptions) ?: return false
                 connection.performEditorAction(action)
             }
             return true
         }
         val node = ax.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) ?: return false
-        if (!node.refresh() || node.windowId != target.id || !node.isEnabled || !node.isFocused ||
-            !node.isEditable || node.isPassword || sensitive(node.inputType)) return false
+        if (!node.refresh() || !target.accepts(node.editNode()) || !ax.isCurrent(target.session)) return false
         val ime = ax.inputMethod
         val info = ime?.currentInputEditorInfo
-        if (info != null && (info.packageName != node.packageName?.toString() || sensitive(info.inputType))) return false
+        if (info != null && (info.packageName != target.app || sensitive(info.inputType))) return false
         val connection = if (info != null && ime.currentInputStarted) ime.currentInputConnection else null
         val existing = if (node.isShowingHintText) "" else node.text?.toString().orEmpty()
         val start = minOf(node.textSelectionStart, node.textSelectionEnd)
         val end = maxOf(node.textSelectionStart, node.textSelectionEnd)
-        if (params.optBoolean("require_selection")) {
-            if (params.optBoolean("after_delete")) {
-                if (existing.isNotEmpty()) return false
-            } else if (existing.isEmpty() || start != 0 || end != existing.length) return false
-        }
+        if (!canReplace(params, existing, start, end)) return false
         if (text != null) {
             if (connection != null) {
                 connection.commitText(text, 1, null)
