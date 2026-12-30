@@ -27,8 +27,11 @@ import android.widget.*
 import android.window.OnBackInvokedCallback
 import android.window.OnBackInvokedDispatcher
 import androidx.activity.ComponentActivity
+import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.auth.AuthTabIntent
+import io.github.mariepop13.auvlo.SessionStartRequests.Source
+import io.github.mariepop13.auvlo.SessionStartRequests.Step
 import androidx.browser.customtabs.CustomTabsClient
 import io.github.mariepop13.auvlo.art.*
 import io.github.mariepop13.auvlo.skydive.DiscreetCursorIdle
@@ -82,12 +85,27 @@ open class MainActivity : ComponentActivity() {
     private var accessStep = AccessStep.INTRO
     private var accessDenied = false
     private var widgetStart = false
+    private var launchSource = Source.HOME
     private val isTileActivity get() = this is TileStartActivity
     private var offerWidget = false
     private var memoryUi: MemoryLibraryUi? = null
     private data class ReviewedMemoryStart(val memory: MemoryStart?, val deviceControls: Boolean,
         val account: String?, val policy: DeviceControls, val returnToCaller: Boolean)
     private var pendingText = false
+    private var startRequest: SessionStartRequests.Request? = null
+    private var microphoneRequest: ActivityResultLauncher<String>? = null
+    private var projectionRequest: ActivityResultLauncher<Intent>? = null
+    private val startExpired = Runnable {
+        if (startRequest != null) {
+            pendingStart = false
+            message = getString(R.string.session_start_again)
+            dialog?.dismiss()
+            if (isTileActivity) {
+                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+                finishTile()
+            } else refresh()
+        }
+    }
     private val dictationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) Toast.makeText(this, R.string.text_permission, Toast.LENGTH_SHORT).show()
     }
@@ -95,7 +113,24 @@ open class MainActivity : ComponentActivity() {
     private var pendingStart = false
         set(value) {
             field = value
-            if (!value) { pendingMemoryStart = null; pendingText = false }
+            if (!value) {
+                sessionStartRequests.cancel(startRequest?.id)
+                startRequest = null
+                main.removeCallbacks(startExpired)
+                main.removeCallbacks(reconnectTimeout)
+                controlsWait.deadline = 0L
+                val microphone = microphoneRequest
+                val projection = projectionRequest
+                microphoneRequest = null
+                projectionRequest = null
+                if (microphone != null || projection != null) main.post {
+                    // AndroidX removes a completed launch after returning from its callback.
+                    microphone?.unregister()
+                    projection?.unregister()
+                }
+                pendingMemoryStart = null
+                pendingText = false
+            }
         }
     private var popup: PopupMenu? = null
     private var dialog: AlertDialog? = null
@@ -119,12 +154,9 @@ open class MainActivity : ComponentActivity() {
         unwrapped = state?.getBoolean("unwrapped") == true
         awaitingLogin = state?.getBoolean("awaitingLogin") ?: signing
         accessStep = state?.getString("accessStep")?.let(AccessStep::valueOf) ?: AccessStep.INTRO
-        val selectedStartInterrupted = state?.getBoolean("selectedStartInterrupted") == true
-        pendingStart = !selectedStartInterrupted && state?.getBoolean("pendingStart") == true
-        controlsWait.deadline = if (selectedStartInterrupted) 0L else state?.getLong("controlsDeadline") ?: 0L
-        if (selectedStartInterrupted) message = getString(R.string.memory_start_interrupted)
+        if (state?.getBoolean("startInterrupted") == true) message = getString(R.string.session_start_again)
         accessDenied = state?.getBoolean("accessDenied") == true
-        widgetStart = !selectedStartInterrupted && (state?.getBoolean("widgetStart") ?: isShortcutStart(intent))
+        widgetStart = state == null && isShortcutStart(intent)
         val saved = state?.getString("page")?.let(Page::valueOf)
         show(when {
             live -> Page.HOME
@@ -143,13 +175,8 @@ open class MainActivity : ComponentActivity() {
         out.putBoolean("awaitingLogin", awaitingLogin)
         out.putString("accessStep", accessStep.name)
         out.putBoolean("accessDenied", accessDenied)
-        out.putBoolean("widgetStart", widgetStart)
-        // An Android permission result may come back to a recreated Activity. Never restore
-        // a selected start as an ordinary start when the in-memory request is gone.
-        val selectedStart = pendingStart && pendingMemoryStart != null
-        out.putBoolean("selectedStartInterrupted", selectedStart)
-        out.putBoolean("pendingStart", pendingStart && !selectedStart)
-        out.putLong("controlsDeadline", if (selectedStart) 0L else controlsWait.deadline)
+        // A recreated activity cannot reuse an outstanding permission result.
+        out.putBoolean("startInterrupted", startRequest != null)
     }
 
     private fun show(next: Page, rebuild: Boolean = false) {
@@ -411,12 +438,10 @@ open class MainActivity : ComponentActivity() {
     private fun finishSetup() {
         accessStep = AccessStep.INTRO
         setup.edit().putBoolean("finished", true).apply()
-        val selectedStart = pendingStart && pendingMemoryStart != null
-        val resumeStart = pendingStart && !selectedStart
+        val interrupted = startRequest != null
         pendingStart = false
-        if (selectedStart) message = getString(R.string.memory_start_interrupted)
+        if (interrupted) message = getString(R.string.session_start_again)
         show(Page.HOME)
-        if (resumeStart) startVoice()
     }
 
     private fun addWidget() {
@@ -647,7 +672,10 @@ open class MainActivity : ComponentActivity() {
         MemoryAvailability.supported(this) && login.signedIn && !accessDenied && !awaitingLogin &&
             !live && !pendingStart && !signing
 
-    private fun openMemoryLibrary() = openMemoryFlow(start = false)
+    private fun openMemoryLibrary() {
+        launchSource = Source.HOME
+        openMemoryFlow(start = false)
+    }
 
     private fun openMemoryFlow(start: Boolean, allowVoiceFallback: Boolean = true, returnToCaller: Boolean = false) {
         if (!canUseMemoryLibrary()) return
@@ -930,7 +958,7 @@ open class MainActivity : ComponentActivity() {
     private fun eraseLocalMemoryForAccountChange(): Boolean {
         memoryUi?.dismiss()
         memoryUi = null
-        pendingMemoryStart = null
+        pendingStart = false
         return MultiNoteStore.erasePreviewOnAccountChange(this) {
             val cardErased = TaskMemoryAccess.erase(this)
             val fixtureErased = eraseMemoryFixtureIfAvailable()
@@ -1117,6 +1145,7 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun startVoiceFromHome() {
+        launchSource = Source.HOME
         if (MemoryAvailability.supported(this) && login.signedIn) openMemoryFlow(start = true)
         else startVoice()
     }
@@ -1129,11 +1158,23 @@ open class MainActivity : ComponentActivity() {
         if (!login.signedIn) return show(Page.SIGN_IN)
         val account = login.taskMemoryScope()
         val policy = DeviceControls.read(this, account)
+        val request = sessionStartRequests.begin(launchSource) ?: run {
+            if (isTileActivity && startRequest == null) finishTile()
+            return
+        }
+        startRequest = request
+        main.postDelayed(startExpired, (request.expiresAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L))
         fun proceed(approved: Boolean) {
-            if (page != Page.HOME || accessDenied || signing || live || pendingStart ||
+            if (startRequest != request || !sessionStartRequests.isAt(request.id, Step.REVIEW)) return
+            if (page != Page.HOME || visible.value !== this || accessDenied || signing || live || pendingStart ||
                 !login.signedIn || account != login.taskMemoryScope() ||
-                policy != DeviceControls.read(this, account)) return
-            startReviewedSession(ReviewedMemoryStart(memory, approved, account, policy, returnToCaller), textMode)
+                policy != DeviceControls.read(this, account)) {
+                pendingStart = false
+                return
+            }
+            if (sessionStartRequests.advance(request.id, Step.REVIEW, Step.CONTROLS)) {
+                startReviewedSession(ReviewedMemoryStart(memory, approved, account, policy, returnToCaller), textMode)
+            }
         }
         if (memory is MemoryStart.Original && !memory.canRequestDeviceControls()) return proceed(false)
         when (policy) {
@@ -1147,7 +1188,14 @@ open class MainActivity : ComponentActivity() {
                 }
                 .setNeutralButton(android.R.string.cancel) { _, _ -> if (returnToCaller) finishTile() }
                 .setOnCancelListener { if (returnToCaller) finishTile() }
-                .show().apply { getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true }
+                .show().apply {
+                    getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured = true
+                    setOnDismissListener {
+                        if (startRequest == request && sessionStartRequests.isAt(request.id, Step.REVIEW)) {
+                            pendingStart = false
+                        }
+                    }
+                }
         }
     }
 
@@ -1162,48 +1210,58 @@ open class MainActivity : ComponentActivity() {
     }
 
     private fun requestVoicePermissions() {
-        if (pendingText) return share()
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), MICROPHONE)
-        else share()
+        val id = startRequest?.id ?: return
+        if (pendingText || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            share(id, Step.CONTROLS)
+            return
+        }
+        if (!sessionStartRequests.advance(id, Step.CONTROLS, Step.MICROPHONE)) return
+        microphoneRequest = activityResultRegistry.register("voice-$id", ActivityResultContracts.RequestPermission()) { granted ->
+            if (startRequest?.id != id || !sessionStartRequests.isAt(id, Step.MICROPHONE)) return@register
+            if (granted) share(id, Step.MICROPHONE)
+            else rejectStart("Allow microphone access to start a voice session.")
+        }
+        try {
+            microphoneRequest?.launch(Manifest.permission.RECORD_AUDIO)
+        } catch (_: IllegalStateException) {
+            rejectStart(getString(R.string.session_start_again))
+        }
     }
 
-    private fun share() {
+    private fun share(id: String, from: Step) {
+        if (!sessionStartRequests.advance(id, from, Step.PROJECTION)) return
         val manager = getSystemService(MediaProjectionManager::class.java)!!
         val prompt = if (Build.VERSION.SDK_INT >= 34) {
             manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
         } else {
             manager.createScreenCaptureIntent()
         }
-        startActivityForResult(prompt, SCREEN)
-    }
-
-    override fun onRequestPermissionsResult(code: Int, names: Array<String>, grants: IntArray) {
-        super.onRequestPermissionsResult(code, names, grants)
-        if (code != MICROPHONE || !pendingStart) return
-        if (grants.firstOrNull() == PackageManager.PERMISSION_GRANTED) share()
-        else {
-            pendingStart = false
-            val denial = "Allow microphone access to start a voice session."
-            if (isTileActivity) {
-                Toast.makeText(this, denial, Toast.LENGTH_LONG).show()
-                finishTile()
-            } else {
-                message = denial
-                refresh()
-            }
+        projectionRequest = activityResultRegistry.register("projection-$id", ActivityResultContracts.StartActivityForResult()) { result ->
+            handleProjectionResult(id, result.resultCode, result.data)
+        }
+        try {
+            projectionRequest?.launch(prompt)
+        } catch (_: IllegalStateException) {
+            rejectStart(getString(R.string.session_start_again))
+        } catch (_: ActivityNotFoundException) {
+            rejectStart(getString(R.string.session_start_again))
         }
     }
 
-    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
-        super.onActivityResult(code, result, data)
-        if (code != SCREEN) return
-        if (pendingStart) completeProjection(result, data)
+    internal fun handleProjectionResult(id: String, result: Int, data: Intent?) {
+        if (startRequest?.id != id || !sessionStartRequests.isAt(id, Step.PROJECTION)) return
+        completeProjection(id, result, data)
         if (isTileActivity) {
-            if (result == RESULT_OK && message.isNotEmpty()) {
-                Toast.makeText(this, message, Toast.LENGTH_LONG).show()
-                message = ""
-            }
+            if (message.isNotEmpty()) Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+            finishTile()
+        } else refresh()
+    }
+
+    private fun rejectStart(reason: String) {
+        pendingStart = false
+        message = reason
+        if (isTileActivity) {
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
             finishTile()
         } else refresh()
     }
@@ -1213,73 +1271,95 @@ open class MainActivity : ComponentActivity() {
         if (isTileActivity) finishAndRemoveTask()
     }
 
-    private fun completeProjection(result: Int, data: Intent?) {
+    private fun completeProjection(id: String, result: Int, data: Intent?) {
         val reviewed = pendingMemoryStart
-        val selection = reviewed?.memory
         val textMode = pendingText
-        pendingStart = false
-        if (textMode && selection == null) return
-        if (result == RESULT_OK && data != null && login.signedIn && !live) {
-            if (!connected) message = getString(R.string.controls_timeout, getString(R.string.controls_name))
-            else {
-                val launch = Intent(this, SkydiveForeground::class.java)
-                    .putExtra("projection", data).putExtra("task", "")
-                    .putExtra(SkydiveForeground.EXTRA_TEXT_MODE, textMode)
-                if (reviewed != null) {
-                    if (reviewed.returnToCaller) launch.putExtra(SkydiveForeground.EXTRA_RETURN_TO_CALLER, true)
-                    launch.putExtra(DeviceControls.EXTRA_SCOPE, reviewed.account)
-                        .putExtra(DeviceControls.EXTRA_POLICY, reviewed.policy.name)
-                        .putExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, reviewed.deviceControls)
+        val account = login.taskMemoryScope()
+        if (result != RESULT_OK || data == null || live || reviewed == null || !login.signedIn ||
+            reviewed.account != account || reviewed.policy != DeviceControls.read(this, account)) {
+            pendingStart = false
+            return
+        }
+        if (!connected) {
+            pendingStart = false
+            message = getString(R.string.controls_timeout, getString(R.string.controls_name))
+            return
+        }
+
+        val launch = Intent(this, SkydiveForeground::class.java)
+            .putExtra("projection", data).putExtra("task", "")
+            .putExtra(SessionStartRequests.EXTRA_REQUEST, id)
+            .putExtra(SkydiveForeground.EXTRA_TEXT_MODE, textMode)
+            .putExtra(SkydiveForeground.EXTRA_RETURN_TO_CALLER, reviewed.returnToCaller)
+            .putExtra(DeviceControls.EXTRA_SCOPE, reviewed.account)
+            .putExtra(DeviceControls.EXTRA_POLICY, reviewed.policy.name)
+            .putExtra(TaskMemoryAccess.EXTRA_DEVICE_CONTROLS, reviewed.deviceControls)
+        when (val selection = reviewed.memory) {
+            null -> launchMemorySession(id, launch) {}
+            is MemoryStart.Manual -> {
+                val nonce = selection.request.takeIf {
+                    MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let { store ->
+                        selection.current(this, store)
+                    } == true
+                }?.let(SelectedMemoryBroker::arm)
+                if (nonce == null) {
+                    pendingStart = false
+                    message = getString(R.string.memory_context_expired)
+                } else {
+                    launch.putExtra(SelectedMemoryBroker.EXTRA_REQUIRED, true)
+                        .putExtra(SelectedMemoryBroker.EXTRA_NONCE, nonce)
+                    launchMemorySession(id, launch) { SelectedMemoryBroker.discard(nonce) }
                 }
-                when (selection) {
-                    null -> startForegroundService(launch)
-                    is MemoryStart.Manual -> {
-                        val nonce = selection.request.takeIf {
-                            MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let { store ->
-                                selection.current(this, store)
-                            } == true
-                        }
-                            ?.let(SelectedMemoryBroker::arm)
-                        if (nonce == null) message = getString(R.string.memory_context_expired)
-                        else {
-                            launch.putExtra(SelectedMemoryBroker.EXTRA_REQUIRED, true)
-                                .putExtra(SelectedMemoryBroker.EXTRA_NONCE, nonce)
-                            launchMemorySession(launch) { SelectedMemoryBroker.discard(nonce) }
-                        }
-                    }
-                    is MemoryStart.Automatic -> {
-                        val review = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let {
-                            MultiNoteContextSelector.automaticSelection(it, selection.scope)
-                        }?.takeIf { it == selection.reviewed }
-                        val nonce = review?.let { AutomaticMemoryBroker.arm(selection.scope, it) }
-                        if (nonce == null) message = getString(R.string.memory_start_interrupted)
-                        else {
-                            launch.putExtra(AutomaticMemoryBroker.EXTRA_REQUIRED, true)
-                                .putExtra(AutomaticMemoryBroker.EXTRA_NONCE, nonce)
-                            launchMemorySession(launch) { AutomaticMemoryBroker.discard(nonce) }
-                        }
-                    }
-                    is MemoryStart.Original -> {
-                        if (MemoryStart.original(this, selection.account) == selection) {
-                            launch.putExtra(TaskMemoryAccess.EXTRA_REVIEWED_ORIGINAL, true)
-                            launchMemorySession(launch) {}
-                        } else message = getString(R.string.memory_start_interrupted)
-                    }
-                    MemoryStart.Suppress -> {
-                        launch.putExtra(AutomaticMemoryBroker.EXTRA_SUPPRESS_ALL, true)
-                        launchMemorySession(launch) {}
-                    }
+            }
+            is MemoryStart.Automatic -> {
+                val review = MultiNoteStore.forProbe(this, MultiNoteStore.GENERAL)?.let {
+                    MultiNoteContextSelector.automaticSelection(it, selection.scope)
+                }?.takeIf { it == selection.reviewed }
+                val nonce = review?.let { AutomaticMemoryBroker.arm(selection.scope, it) }
+                if (nonce == null) {
+                    pendingStart = false
+                    message = getString(R.string.memory_start_interrupted)
+                } else {
+                    launch.putExtra(AutomaticMemoryBroker.EXTRA_REQUIRED, true)
+                        .putExtra(AutomaticMemoryBroker.EXTRA_NONCE, nonce)
+                    launchMemorySession(id, launch) { AutomaticMemoryBroker.discard(nonce) }
                 }
+            }
+            is MemoryStart.Original -> {
+                if (MemoryStart.original(this, selection.account) == selection) {
+                    launch.putExtra(TaskMemoryAccess.EXTRA_REVIEWED_ORIGINAL, true)
+                    launchMemorySession(id, launch) {}
+                } else {
+                    pendingStart = false
+                    message = getString(R.string.memory_start_interrupted)
+                }
+            }
+            MemoryStart.Suppress -> {
+                launch.putExtra(AutomaticMemoryBroker.EXTRA_SUPPRESS_ALL, true)
+                launchMemorySession(id, launch) {}
             }
         }
     }
 
-    private fun launchMemorySession(intent: Intent, discard: () -> Unit) {
+    private fun launchMemorySession(id: String, intent: Intent, discard: () -> Unit) {
+        if (!sessionStartRequests.advance(id, Step.PROJECTION, Step.HANDOFF)) {
+            discard()
+            pendingStart = false
+            message = getString(R.string.session_start_again)
+            return
+        }
+        startRequest = null
+        pendingStart = false
         try {
             startForegroundService(intent)
         } catch (_: IllegalStateException) {
+            sessionStartRequests.cancel(id)
             discard()
-            message = getString(R.string.memory_start_interrupted)
+            message = getString(R.string.session_start_again)
+        } catch (_: SecurityException) {
+            sessionStartRequests.cancel(id)
+            discard()
+            message = getString(R.string.session_start_again)
         }
     }
 
@@ -1298,11 +1378,16 @@ open class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         visible.value = this
+        if (startRequest?.let { SystemClock.elapsedRealtime() >= it.expiresAt } == true) {
+            startExpired.run()
+            if (isTileActivity) return
+        }
         refresh()
         if (widgetStart) {
             widgetStart = false
+            launchSource = if (isTileActivity) Source.TILE else Source.WIDGET
             if (page.isSettingsPage()) show(Page.HOME)
-            if (page == Page.HOME && !live && !pendingStart) {
+            if (page == Page.HOME && !live && !pendingStart && startRequest == null) {
                 dialog?.dismiss()
                 memoryUi?.dismiss()
                 val mode = shortcutMode(isTileActivity)
@@ -1322,7 +1407,7 @@ open class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         memoryUi?.dismiss()
         memoryUi = null
-        pendingMemoryStart = null
+        pendingStart = false
         dialog?.dismiss()
         super.onDestroy()
     }
@@ -1333,8 +1418,6 @@ open class MainActivity : ComponentActivity() {
             return enabled?.split(':')?.any { ComponentName.unflattenFromString(it) == service } == true
         }
 
-        private const val MICROPHONE = 1
-        private const val SCREEN = 2
         private val visible = MutableStateFlow<MainActivity?>(null)
         private val loginScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("ChatGPT sign-in"))
         private const val RETURN_TIMEOUT_MS = 180_000L

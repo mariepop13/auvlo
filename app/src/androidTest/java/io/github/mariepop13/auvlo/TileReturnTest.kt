@@ -8,6 +8,7 @@ import android.content.pm.ActivityInfo
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
+import io.github.mariepop13.auvlo.SessionStartRequests.Step
 import io.github.mariepop13.auvlo.skydive.SkydiveForeground
 import org.junit.Assert.*
 import org.junit.Assume.assumeFalse
@@ -50,14 +51,19 @@ class TileReturnTest {
                         isAccessible = true
                         setBoolean(tile, true)
                     }
-                    val code = MainActivity::class.java.getDeclaredField("SCREEN").apply {
+                    val request = checkNotNull(sessionStartRequests.begin(SessionStartRequests.Source.TILE))
+                    MainActivity::class.java.getDeclaredField("startRequest").apply {
                         isAccessible = true
-                    }.getInt(null)
-                    MainActivity::class.java.getDeclaredMethod("onActivityResult",
-                        Int::class.javaPrimitiveType, Int::class.javaPrimitiveType, Intent::class.java).apply {
-                        isAccessible = true
-                        invoke(tile, code, result, if (result == Activity.RESULT_OK) Intent() else null)
+                        set(tile, request)
                     }
+                    assertTrue(sessionStartRequests.advance(request.id, Step.REVIEW, Step.CONTROLS))
+                    assertTrue(sessionStartRequests.advance(request.id, Step.CONTROLS, Step.PROJECTION))
+                    val data = if (result == Activity.RESULT_OK) Intent() else null
+                    (tile as MainActivity).handleProjectionResult("stale", result, data)
+                    assertFalse(tile.isFinishing)
+                    assertTrue(sessionStartRequests.isAt(request.id, Step.PROJECTION))
+                    tile.handleProjectionResult(request.id, result, data)
+                    assertFalse(sessionStartRequests.isAt(request.id, Step.PROJECTION))
                     assertTrue(tile.isFinishing)
                 }
                 val end = SystemClock.uptimeMillis() + 5000

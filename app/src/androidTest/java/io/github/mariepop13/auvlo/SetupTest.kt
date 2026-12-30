@@ -518,7 +518,18 @@ class SetupTest {
                 }
                 click(R.string.text_start)
                 see(R.string.controls_once_title, R.string.controls_without, R.string.controls_once)
+                assertNull(sessionStartRequests.begin(SessionStartRequests.Source.TILE))
                 click(android.R.string.cancel)
+                val available = checkNotNull(sessionStartRequests.begin(SessionStartRequests.Source.WIDGET))
+                sessionStartRequests.cancel(available.id)
+
+                click(R.string.start_voice, description = true)
+                click(R.string.text_start)
+                see(R.string.controls_once_title)
+                scenario.recreate()
+                instrument.waitForIdleSync()
+                val recreated = checkNotNull(sessionStartRequests.begin(SessionStartRequests.Source.HOME))
+                sessionStartRequests.cancel(recreated.id)
                 assertEquals(DeviceControls.ASK, DeviceControls.read(context, scope))
                 assertFalse(SkydiveForeground.active != null)
             }
