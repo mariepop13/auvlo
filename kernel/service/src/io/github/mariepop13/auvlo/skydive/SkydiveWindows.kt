@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.InputMethod
 import android.app.KeyguardManager
 import android.content.Intent
+import android.os.Build
 import android.os.PowerManager
 import android.text.InputType
 import android.view.View
@@ -20,7 +21,7 @@ class SkydiveWindows : AccessibilityService() {
     }
     override fun onServiceConnected() {
         instance = this
-        // Restore Auvie if Android killed the previous process before the session could end.
+        // Restore Joy if Android killed the previous process before the session could end.
         StartWidget.refresh(this)
         MainActivity.update()
     }
@@ -35,7 +36,6 @@ class SkydiveWindows : AccessibilityService() {
     override fun onInterrupt() { SkydiveForeground.active?.end() }
     override fun onAccessibilityEvent(event: AccessibilityEvent) {
         val active = SkydiveForeground.active ?: return
-        if (event.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) active.keyboardChanged()
         if (event.eventType == AccessibilityEvent.TYPE_TOUCH_INTERACTION_START) active.interruptInput()
         active.observe()
     }
@@ -55,24 +55,55 @@ class SkydiveWindows : AccessibilityService() {
         pill.postDelayed({ if (endAlert === pill) dismissEndAlert() }, durationMs)
     }
 
-    // Some editors offer an Android input connection without exposing a view tree.
-    // A new input session retires old pictures, even for two fields in the same window.
-    class Binding(val window: Int, val app: String) {
-        fun matches(id: Int, pkg: String?, type: Int) =
-            window == id && app.isNotBlank() && app == pkg &&
-                type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && !SkydiveEditor.sensitive(type)
+    // Identity, not value equality: even a restart in the same view retires old pictures.
+    internal class Binding(val window: Int?, val app: String, private var virtual: VirtualEditor? = null,
+                           private var rootless: Boolean = virtual == null) {
+        var retired = false
+            private set
+
+        fun matches(id: Int, pkg: String?, type: Int) = !retired && (rootless || virtual != null) &&
+            window == id && app.isNotBlank() && app == pkg && textInput(type)
+
+        // A known stale session is not the same as sharing an already open
+        // editor for which we never received onStartInput.
+        fun observeWindow(id: Int) { if (window != null && window != id) retire() }
+        private fun retire() {
+            retired = true
+            virtual = null
+        }
+
+        // Only onStartInput can establish a pair. Losing it cannot redirect a
+        // live connection, even if the old host or child later reappears.
+        fun retireVirtual() { if (virtual != null) retire() }
+        fun observeTree(current: () -> VirtualEditor?): Binding? {
+            // Losing a previously visible tree is not a way to bypass its checks.
+            rootless = false
+            if (virtual == null) return null
+            if (virtual != current()) retire()
+            return takeUnless { retired }
+        }
     }
     private var binding: Binding? = null
 
     internal fun clearBinding() { binding = null }
+    internal fun isCurrent(session: Binding?) = session === binding
 
     override fun onCreateInputMethod() = object : InputMethod(this) {
         override fun onStartInput(attribute: EditorInfo, restarting: Boolean) {
             super.onStartInput(attribute, restarting)
             val active = SkydiveForeground.active ?: return
-            val window = windows.firstOrNull { it.isFocused }
-            binding = if (window != null && window.isActive && attribute.packageName != null)
-                Binding(window.id, attribute.packageName) else null
+            val window = windows.firstOrNull { it.isFocused }?.takeIf { it.displayId == 0 && it.isActive }
+            val app = attribute.packageName.orEmpty()
+            val bound = if (window != null && textInput(attribute.inputType)) runCatching {
+                val root = window.root
+                // Android can still cache the previous field when the new input
+                // connection starts. Resolve focus from this window once per session.
+                if (root != null) clearCachedSubtree(root)
+                val field = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+                val virtual = virtualEditor(window, app, root, field)
+                Binding(window.id, app, virtual, rootless = root == null)
+            }.getOrNull() else null
+            binding = bound ?: Binding(window?.id, app, rootless = false)
             active.observe()
         }
         override fun onFinishInput() {
@@ -82,32 +113,115 @@ class SkydiveWindows : AccessibilityService() {
         }
     }
 
-    data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: AccessibilityNodeInfo?,
-                      val input: Binding? = null)
-    fun target(): Target? {
+    // Both routes fence commands by session, but only the one without a
+    // focused editor must restrict editing to text and field navigation.
+    internal data class Target(val id: Int, val app: String, val keyboard: Int?, val editor: EditNode?,
+                               val session: Binding? = null) {
+        val input = if (editor == null) session else null
+        fun accepts(node: EditNode) = session?.retired != true && editor == node &&
+            node.safe(id, app) && node.enabled && node.focused && node.editable
+    }
+
+    private fun virtualEditor(window: AccessibilityWindowInfo, app: String, root: AccessibilityNodeInfo?,
+                              field: AccessibilityNodeInfo?): VirtualEditor? {
+        if (window.type != AccessibilityWindowInfo.TYPE_APPLICATION ||
+            !window.isActive || !window.isFocused || window.displayId != 0 ||
+            root == null || field == null || field.isEditable ||
+            root.windowId != window.id || root.packageName?.toString() != app ||
+            app == packageName || app == "com.android.systemui" || !navigationAllowed(window.type, app, root))
+            return null
+        val ime = inputMethod ?: return null
+        val info = ime.currentInputEditorInfo ?: return null
+        if (!ime.currentInputStarted || ime.currentInputConnection == null || info.packageName != app ||
+            !textInput(info.inputType) || !field.refresh()) return null
+        return field.editNode().virtualEditor(window.id, app, field.childCount) { i ->
+            field.getChild(i)?.takeIf { it.refresh() }?.editNode()
+        }
+    }
+
+    internal fun target(): Target? {
         if (instance !== this || getSystemService(KeyguardManager::class.java)!!.isKeyguardLocked ||
-            !getSystemService(PowerManager::class.java)!!.isInteractive) return null
+            !getSystemService(PowerManager::class.java)!!.isInteractive) {
+            binding?.retireVirtual()
+            return null
+        }
         val all = windows
-        val focused = all.firstOrNull { it.isFocused } ?: return null
-        if (focused.displayId != 0) return null
-        if (binding?.window != focused.id) binding = null
+        val focused = all.firstOrNull { it.isFocused }
+        if (focused == null || focused.displayId != 0) {
+            binding?.retireVirtual()
+            return null
+        }
+        val bound = binding
+        bound?.observeWindow(focused.id)
+        val keyboard = all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id
         val root = focused.root
         // A system window must identify itself through its tree, never a stale editor binding.
-        if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION && root == null) return null
-        val input = if (root == null) {
-            val bound = binding ?: return null
+        if (root == null) {
+            bound?.retireVirtual()
+            if (focused.type != AccessibilityWindowInfo.TYPE_APPLICATION || !focused.isActive || bound == null)
+                return null
             val ime = inputMethod ?: return null
             val info = ime.currentInputEditorInfo ?: return null
-            if (!focused.isActive || !ime.currentInputStarted || ime.currentInputConnection == null ||
-                !bound.matches(focused.id, info.packageName, info.inputType)) return null
-            bound
-        } else null
-        val pkg = root?.packageName?.toString() ?: input?.app ?: return null
-        if (pkg == packageName || !navigationAllowed(focused.type, pkg, root)) return null
-        val field = root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-        if (field != null && (field.isPassword || SkydiveEditor.sensitive(field.inputType))) return null
-        return Target(focused.id, pkg, all.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }?.id,
-            field?.takeIf { it.isEditable }, input)
+            if (!ime.currentInputStarted || ime.currentInputConnection == null ||
+                !bound.matches(focused.id, info.packageName, info.inputType) ||
+                bound.app == packageName || !navigationAllowed(focused.type, bound.app, null)) return null
+            return Target(focused.id, bound.app, keyboard, null, bound)
+        }
+        val pkg = root.packageName?.toString()
+        if (pkg == null || pkg == packageName || !navigationAllowed(focused.type, pkg, root)) {
+            bound?.retireVirtual()
+            return null
+        }
+        val field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+        return treeTarget(focused.id, pkg, keyboard, field?.editNode(), bound) {
+            runCatching { virtualEditor(focused, pkg, root, field) }.getOrNull()
+        }
+    }
+}
+
+private fun textInput(type: Int) =
+    type and InputType.TYPE_MASK_CLASS == InputType.TYPE_CLASS_TEXT && !SkydiveEditor.sensitive(type)
+
+internal fun treeTarget(id: Int, app: String, keyboard: Int?, field: EditNode?,
+                        session: SkydiveWindows.Binding?, current: () -> VirtualEditor?): SkydiveWindows.Target? {
+    val input = session?.observeTree {
+        if (session.window != id || session.app != app || field?.canHost(id, app) != true) null
+        else current()?.takeIf { it.host == field.id }
+    }
+    if (field?.sensitive == true) return null
+    val editor = field?.takeIf { it.editable }
+    return SkydiveWindows.Target(id, app, keyboard, editor, if (editor != null) session else input)
+}
+
+internal fun AccessibilityNodeInfo.editNode() = EditNode(this, windowId, packageName?.toString(),
+    isFocused, isEnabled, isVisibleToUser, isEditable, isPassword, inputType,
+    Build.VERSION.SDK_INT >= 34 && isAccessibilityDataSensitive)
+
+// AccessibilityNodeInfo equality compares source (including virtual ID) and window.
+// Only use these identities, never bounds, class names, text or sibling order.
+internal data class VirtualEditor(val host: Any, val child: Any)
+
+internal data class EditNode(val id: Any, val window: Int, val app: String?, val focused: Boolean,
+    val enabled: Boolean, val visible: Boolean, val editable: Boolean, val password: Boolean,
+    val inputType: Int, val dataSensitive: Boolean) {
+    val sensitive get() = password || dataSensitive || SkydiveEditor.sensitive(inputType)
+    fun safe(win: Int, pkg: String) = window == win && pkg.isNotBlank() && app == pkg && !sensitive
+    fun canHost(win: Int, pkg: String) = safe(win, pkg) && enabled && visible && focused && !editable
+
+    fun virtualEditor(win: Int, pkg: String, count: Int, childAt: (Int) -> EditNode?): VirtualEditor? {
+        if (!canHost(win, pkg)) return null
+        // Each refresh can require IPC on the main thread. Reject a large
+        // container rather than declaring a child unique from a partial scan.
+        if (count !in 1..AccessibilityNodeInfo.MAX_NUMBER_OF_PREFETCHED_NODES) return null
+        var editor: EditNode? = null
+        for (i in 0 until count) {
+            val child = childAt(i) ?: return null
+            if (child.id == id || !child.safe(win, pkg)) return null
+            if (!child.enabled || !child.visible || !child.editable) continue
+            if (editor != null) return null
+            editor = child
+        }
+        return VirtualEditor(id, editor?.id ?: return null)
     }
 }
 
