@@ -35,6 +35,32 @@ internal object SkydiveEditor {
         return existing.isNotEmpty() && start == 0 && end == existing.length
     }
 
+    internal data class ImeSurrounding(
+        val text: CharSequence,
+        val selectionStart: Int,
+        val selectionEnd: Int,
+        val documentOffset: Int,
+    )
+
+    internal fun insertionText(surrounding: ImeSurrounding?, text: String): String {
+        if (surrounding == null || text.isEmpty() || text.last() != ' ' ||
+            '\n' in text || '\r' in text) return text
+        val start = surrounding.selectionStart
+        val end = surrounding.selectionEnd
+        if (start !in 0..surrounding.text.length || end !in 0..surrounding.text.length || start != end)
+            return text
+        return if (surrounding.text.getOrNull(end) == ' ') text.dropLast(1) else text
+    }
+
+    private fun insertionText(
+        connection: android.accessibilityservice.InputMethod.AccessibilityInputConnection,
+        text: String,
+    ): String {
+        val surrounding = connection.getSurroundingText(0, 1, 0) ?: return text
+        return insertionText(ImeSurrounding(surrounding.text, surrounding.selectionStart,
+            surrounding.selectionEnd, surrounding.offset), text)
+    }
+
     fun apply(ax: SkydiveWindows, target: SkydiveWindows.Target, params: JSONObject, text: String?): Boolean {
         if (text != null && (text.isEmpty() || text.length > 8192)) return false
         // A bound connection without a focused editor can only accept text and
@@ -46,7 +72,7 @@ internal object SkydiveEditor {
             if (!ime.currentInputStarted || info.packageName != target.app ||
                 !target.input.matches(target.id, info.packageName, info.inputType)) return false
             val connection = ime.currentInputConnection ?: return false
-            if (text != null) connection.commitText(text, 1, null)
+            if (text != null) connection.commitText(insertionText(connection, text), 1, null)
             else {
                 val action = navigation(params.getString("key"), info.imeOptions) ?: return false
                 connection.performEditorAction(action)
@@ -65,13 +91,13 @@ internal object SkydiveEditor {
         if (!canReplace(params, existing, start, end)) return false
         if (text != null) {
             if (connection != null) {
-                connection.commitText(text, 1, null)
+                connection.commitText(insertionText(connection, text), 1, null)
                 return true
             }
             // Editors without an IME can still implement ACTION_SET_TEXT. Never
             // replace unknown or truncated content when selection isn't available.
             if (start < 0 || end > existing.length || (node.text == null && end != 0)) return false
-            val result = existing.replaceRange(start, end, text)
+            val result = existing.replaceRange(start, end, insertionText(ImeSurrounding(existing, start, end, 0), text))
             val ok = node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply {
                 putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, result)
             })

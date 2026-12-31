@@ -21,6 +21,29 @@ class EditorBindingTest {
     private fun target(field: EditNode?, session: SkydiveWindows.Binding?, current: VirtualEditor? = null) =
         treeTarget(7, binding.app, 4, field, session) { current }
 
+    @Test fun insertionUsesSelectionIndicesRelativeToImeTextForInternationalContent() {
+        fun context(text: String, start: Int, end: Int, offset: Int = 0) =
+            SkydiveEditor.ImeSurrounding(text, start, end, offset)
+
+        // Android selection indices are relative to the returned text, not offset.
+        assertEquals("mauve", SkydiveEditor.insertionText(context(" ", 0, 0, 10), "mauve "))
+        assertEquals("nuevo", SkydiveEditor.insertionText(context(" ", 0, 0, 42), "nuevo "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context("x", 0, 0, 10), "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context(".", 0, 0, 10), "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context("。", 0, 0, 10), "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context("\n", 0, 0, 10), "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context(" ", 0, 1, 10), "mauve "))
+        assertEquals("мир", SkydiveEditor.insertionText(context(" ", 0, 0, 7), "мир "))
+        assertEquals("hola", SkydiveEditor.insertionText(context(" ", 0, 0, 5), "hola "))
+        assertEquals("こんにちは", SkydiveEditor.insertionText(context(" ", 0, 0, 9), "こんにちは "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(null, "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context(" ", -1, -1, 10), "mauve "))
+        assertEquals("mauve", SkydiveEditor.insertionText(context(" ", 0, 0, -1), "mauve "))
+        assertEquals("mauve ", SkydiveEditor.insertionText(context(" ", 2, 2, 10), "mauve "))
+        assertEquals("deux\nmots ", SkydiveEditor.insertionText(context(" ", 0, 0, 10), "deux\nmots "))
+        assertEquals("sin espacio", SkydiveEditor.insertionText(context(" ", 0, 0, 10), "sin espacio"))
+    }
+
     @Test fun onlyTheBoundWindowAndAppCanUseTheConnection() {
         assertTrue(binding.matches(7, "example.mail", email))
         assertFalse(binding.matches(8, "example.mail", email))
